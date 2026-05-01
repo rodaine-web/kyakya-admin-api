@@ -36,16 +36,21 @@ paths:
                   type: string
       responses:
         "200":
-          description: Admin token and public admin profile.
+          description: Normalized admin identity with session token.
           content:
             application/json:
               schema:
                 type: object
                 properties:
-                  token:
-                    type: string
-                  admin:
-                    $ref: "#/components/schemas/Admin"
+                  data:
+                    allOf:
+                      - $ref: "#/components/schemas/AdminIdentity"
+                      - type: object
+                        properties:
+                          token:
+                            type: string
+                  meta:
+                    $ref: "#/components/schemas/Meta"
         "401":
           $ref: "#/components/responses/Error"
   /admin/auth/me:
@@ -631,8 +636,12 @@ components:
         apiStatus: { type: string, enum: [ok] }
         dbStatus: { type: string, enum: [ok] }
         queueStatus: { type: string, enum: [not_configured] }
+        aiProviderStatus: { type: string, enum: [not_configured] }
         aiServiceStatus: { type: string, enum: [not_configured] }
         uploadParserStatus: { type: string }
+        notConfigured:
+          type: array
+          items: { type: string }
         errorRate: { type: number }
         failedJobs: { type: integer }
         openDataQualityIssues: { type: integer }

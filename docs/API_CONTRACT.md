@@ -98,13 +98,19 @@ Response:
 
 ```json
 {
-  "token": "jwt",
-  "admin": {
-    "id": 1,
+  "data": {
+    "id": "admin_1",
+    "numericId": 1,
     "email": "admin@kyakya.local",
     "name": "Admin",
     "role": "super_admin",
-    "status": "active"
+    "avatar": null,
+    "permissions": [],
+    "token": "jwt"
+  },
+  "meta": {
+    "requestId": "...",
+    "generatedAt": "..."
   }
 }
 ```
@@ -1198,7 +1204,7 @@ This matrix is the full implemented route inventory. Detailed sections above cov
 
 | Method | Path | Permission | Params | Body | Response | Common errors / notes |
 |---|---|---|---|---|---|---|
-| POST | `/admin/auth/login` | Public | none | `email`, `password` | `{ token, admin }` | `400`, `401` |
+| POST | `/admin/auth/login` | Public | none | `email`, `password` | `{ data: AdminUserMeWithToken, meta }` | `400`, `401` |
 | GET | `/admin/auth/me` | Authenticated admin | none | none | `{ admin }` | `401`, `403` |
 | POST | `/admin/auth/logout` | Authenticated admin | none | none | `{ ok: true }` | Stateless logout |
 | GET | `/admin/admin-users` | `admin_users:view` | `page`, `limit` | none | paginated admin users | Password hashes omitted |

@@ -126,9 +126,9 @@ integrationTest("real admin can log in and read summary when credentials are pro
   const app = createApp({ db: db() });
   const login = await request(app, "POST", "/admin/auth/login", { body: { email, password } });
   assert.equal(login.status, 200);
-  assert.ok(login.body.token);
+  assert.ok(login.body.data.token);
 
-  const summary = await request(app, "GET", "/admin/summary", { token: login.body.token });
+  const summary = await request(app, "GET", "/admin/summary", { token: login.body.data.token });
   assert.equal(summary.status, 200);
   assert.ok(Number.isFinite(summary.body.totalBusinesses));
 });

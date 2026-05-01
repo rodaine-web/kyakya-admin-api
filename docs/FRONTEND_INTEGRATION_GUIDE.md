@@ -19,7 +19,7 @@ VITE_ADMIN_API_BASE_URL=http://localhost:4000/admin
 ## Auth Flow
 
 1. POST admin credentials to `/admin/auth/login`.
-2. Store the returned JWT.
+2. Store the returned JWT from `response.data.token`.
 3. Send the JWT on every protected request:
 
 ```http
@@ -27,7 +27,7 @@ Authorization: Bearer <admin-token>
 Content-Type: application/json
 ```
 
-4. Call `/admin/auth/me` on app boot to validate the token and load the admin profile.
+4. Call `/admin/me` on app boot to validate the token and load the admin profile.
 5. On `401`, clear local auth state and route to login.
 6. On `/admin/auth/logout`, discard the token client-side.
 

@@ -50,7 +50,7 @@ function createApp({ db = defaultDb } = {}) {
     try {
       const email = String(req.body?.email || "").trim().toLowerCase();
       const password = String(req.body?.password || "");
-      if (!email || !password) return res.status(400).json({ error: "email and password are required" });
+      if (!email || !password) throw httpError(400, "email and password are required");
       const result = await db.query(
         `
         SELECT *
@@ -63,7 +63,7 @@ function createApp({ db = defaultDb } = {}) {
       );
       const adminUser = result.rows[0];
       if (!adminUser || !adminUser.password_hash || !(await bcrypt.compare(password, adminUser.password_hash))) {
-        return res.status(401).json({ error: "invalid admin credentials" });
+        throw httpError(401, "invalid admin credentials");
       }
       await db.query("UPDATE admin_users SET last_login_at = NOW(), updated_at = NOW() WHERE id = $1", [adminUser.id]);
       const token = jwt.sign(
@@ -71,7 +71,7 @@ function createApp({ db = defaultDb } = {}) {
         config.adminJwtSecret,
         { expiresIn: "8h" }
       );
-      res.json({ token, admin: publicAdmin(adminUser) });
+      res.json(objectResponse(req, { ...adminIdentity(adminUser), token }));
     } catch (error) {
       sendError(res, error, "admin login failed");
     }
@@ -876,11 +876,19 @@ function createApp({ db = defaultDb } = {}) {
         database: "ok",
         queueStatus: "not_configured",
         queue: "not_configured",
+        aiProviderStatus: "not_configured",
         aiServiceStatus: "not_configured",
         ai: "not_configured",
         uploadParserStatus: failedUploads.notConfigured ? "not_configured" : "ok",
         uploadParser: failedUploads.notConfigured ? "not_configured" : "ok",
         billingWebhooks: "not_configured",
+        notConfigured: [
+          "queue",
+          "aiProvider",
+          "aiService",
+          "billingWebhooks",
+          ...(failedUploads.notConfigured ? ["uploadParser"] : []),
+        ],
         errorRate: 0,
         failedJobs: Number(failedUploads.rows[0]?.count || 0),
         openDataQualityIssues: Number(dataQualityIssues.rows[0]?.count || 0),

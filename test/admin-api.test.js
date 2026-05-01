@@ -66,6 +66,7 @@ async function request(app, method, url, { token: authToken, body, headers = {} 
   return {
     status: res.statusCode,
     body: res._getJSONData(),
+    headers: res._getHeaders(),
   };
 }
 
@@ -145,6 +146,16 @@ test("GET /admin/me returns Lovable admin identity contract", async () => {
   assert.equal(response.body.data.role, "accounting_lead");
   assert.ok(response.body.data.permissions.includes("accounting_reviews:post"));
   assert.ok(response.body.meta.requestId);
+});
+
+test("GET /admin/me returns 401 without admin auth", async () => {
+  const db = mockDb();
+  const app = createApp({ db });
+  const response = await request(app, "GET", "/admin/me");
+  assert.equal(response.status, 401);
+  assert.equal(errorMessage(response.body), "admin auth required");
+  assert.ok(response.headers["x-request-id"]);
+  assert.equal(response.body.meta.requestId, response.headers["x-request-id"]);
 });
 
 test("role permissions work", async () => {
@@ -365,6 +376,32 @@ test("Internal Ask Kyakya stores admin and assistant messages", async () => {
   assert.equal(response.body.assistantMessage.message_role, "assistant");
 });
 
+test("Internal Ask Kyakya rate limit returns request id", async () => {
+  const db = mockDb((sql) => {
+    if (sql.includes("INSERT INTO internal_kyakya_chats")) return { rows: [{ id: 1, message_role: sql.includes("'assistant'") ? "assistant" : "admin" }] };
+    return { rows: [] };
+  });
+  const app = createApp({ db });
+  let response;
+  for (let i = 0; i < 31; i += 1) {
+    response = await request(app, "POST", "/admin/internal-ask-kyakya", { token: token("bookkeeper"), body: { reason: "test", message: `Question ${i}` } });
+  }
+  assert.equal(response.status, 429);
+  assert.equal(errorMessage(response.body), "internal Ask Kyakya rate limit exceeded");
+  assert.ok(response.headers["x-request-id"]);
+  assert.equal(response.body.meta.requestId, response.headers["x-request-id"]);
+});
+
+test("not_configured responses include request id", async () => {
+  const db = mockDb();
+  const app = createApp({ db });
+  const response = await request(app, "POST", "/admin/uploads/signed-url", { token: token("support_admin"), body: {} });
+  assert.equal(response.status, 501);
+  assert.equal(response.body.data.status, "not_configured");
+  assert.ok(response.headers["x-request-id"]);
+  assert.equal(response.body.meta.requestId, response.headers["x-request-id"]);
+});
+
 test("Business memory rule can be created and audited", async () => {
   const db = mockDb((sql, params) => {
     if (sql.includes("INSERT INTO business_memory_rules")) return { rows: [{ id: 5, business_id: params[0], rule_name: params[1], trigger_type: params[2], trigger_value: params[3], status: params[7] }] };
@@ -430,12 +467,16 @@ test("System health returns operational status shape", async () => {
   const response = await request(app, "GET", "/admin/system-health", { token: token("engineering_admin") });
   assert.equal(response.status, 200);
   assert.equal(response.body.apiStatus, "ok");
+  assert.equal(response.body.data.aiProviderStatus, "not_configured");
+  assert.ok(response.body.data.notConfigured.includes("queue"));
+  assert.ok(response.body.data.notConfigured.includes("aiProvider"));
   assert.equal(response.body.failedJobs, 1);
   assert.equal(response.body.openDataQualityIssues, 2);
   assert.ok(response.body.requestId);
+  assert.equal(response.body.meta.requestId, response.headers["x-request-id"]);
 });
 
-test("admin login returns admin JWT", async () => {
+test("admin login returns normalized admin identity with token", async () => {
   const hash = await bcrypt.hash("AdminDemo123!", 4);
   const db = mockDb((sql) => {
     if (sql.includes("FROM admin_users")) return { rows: [{ id: 1, email: "admin@kyakya.local", password_hash: hash, role: "super_admin", status: "active", name: "Admin" }] };
@@ -444,8 +485,22 @@ test("admin login returns admin JWT", async () => {
   const app = createApp({ db });
   const response = await request(app, "POST", "/admin/auth/login", { body: { email: "admin@kyakya.local", password: "AdminDemo123!" } });
   assert.equal(response.status, 200);
-  assert.ok(response.body.token);
-  assert.equal(response.body.admin.role, "super_admin");
+  assert.ok(response.body.data.token);
+  assert.equal(response.body.data.role, "super_admin");
+  assert.equal(response.body.data.id, "admin_1");
+  assert.ok(response.body.meta.requestId);
+  assert.equal(response.body.meta.requestId, response.headers["x-request-id"]);
+});
+
+test("login auth failures include x-request-id and structured error", async () => {
+  const db = mockDb(() => ({ rows: [] }));
+  const app = createApp({ db });
+  const response = await request(app, "POST", "/admin/auth/login", { body: { email: "missing@kyakya.local", password: "wrong-password" } });
+  assert.equal(response.status, 401);
+  assert.equal(response.body.error.code, "UNAUTHORIZED");
+  assert.equal(errorMessage(response.body), "invalid admin credentials");
+  assert.ok(response.headers["x-request-id"]);
+  assert.equal(response.body.meta.requestId, response.headers["x-request-id"]);
 });
 
 test("dashboard summary returns valid shape", async () => {
