@@ -1,0 +1,30 @@
+{
+  "assignedToMe": 4,
+  "newReviews": 12,
+  "lowConfidenceItems": 7,
+  "waitingOnCustomer": 3,
+  "readyToPost": 5,
+  "postedToday": 2,
+  "averageKyakyaConfidence": 7.4,
+  "averageResolutionTime": 86400,
+  "escalatedItems": 1,
+  "pendingLeadApproval": 2,
+  "rulesCreatedThisWeek": 0,
+  "topReviewReasons": [
+    {
+      "reason": "low_confidence",
+      "count": 7
+    }
+  ],
+  "recentInterventions": [
+    {
+      "id": 10,
+      "review_item_id": 1,
+      "business_id": 1,
+      "admin_role": "bookkeeper",
+      "intervention_type": "sent_customer_clarification",
+      "reason": "Need payment method",
+      "created_at": "2026-05-01T16:00:00.000Z"
+    }
+  ]
+}

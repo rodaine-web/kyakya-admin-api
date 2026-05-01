@@ -1,0 +1,25 @@
+{
+  "data": {
+    "businessId": "1",
+    "transactionCount": 120,
+    "reviewCount": 8,
+    "openReviewCount": 3,
+    "mrrCents": 0,
+    "currency": "USD",
+    "dataHealthScore": 87,
+    "ledgerStatus": "balanced",
+    "lastActiveAt": "2026-05-01T15:30:00.000Z",
+    "bookkeptValueCents": 1234500,
+    "bookkeptValueUsdCents": 1234500,
+    "fxToUsd": 1,
+    "fxStatus": "ok",
+    "failedUploadCount": 1,
+    "dataQualityIssueCount": 2,
+    "planKey": "kyakya_pro",
+    "planDisplayName": "Kyakya Pro"
+  },
+  "meta": {
+    "requestId": "2fe52c6c-bd99-4810-a737-6e7edc4c598f",
+    "generatedAt": "2026-05-01T16:00:00.000Z"
+  }
+}

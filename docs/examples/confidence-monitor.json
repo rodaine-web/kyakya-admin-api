@@ -1,0 +1,19 @@
+{
+  "bands": [
+    {
+      "confidence_band": "high",
+      "count": 140,
+      "average_confidence": 9.2
+    },
+    {
+      "confidence_band": "medium",
+      "count": 38,
+      "average_confidence": 7.3
+    },
+    {
+      "confidence_band": "low",
+      "count": 7,
+      "average_confidence": 5.1
+    }
+  ]
+}

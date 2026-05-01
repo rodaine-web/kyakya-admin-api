@@ -1,0 +1,64 @@
+{
+  "business": {
+    "id": 1,
+    "name": "Marc Nail Salon",
+    "industry": "Nail salon",
+    "stage": "active"
+  },
+  "owner": {
+    "id": 1,
+    "email": "marc@kyakya.local",
+    "name": "Marc"
+  },
+  "users": [
+    {
+      "id": 1,
+      "email": "marc@kyakya.local",
+      "name": "Marc"
+    }
+  ],
+  "subscription": {
+    "business_id": 1,
+    "plan": "kyakya_pro",
+    "status": "active",
+    "billing_cycle": "monthly"
+  },
+  "usage": {
+    "businessId": 1,
+    "plan": "kyakya_pro",
+    "usage": {
+      "transactions": 100,
+      "volume": 158256.74,
+      "askKyakya": null,
+      "uploads": null,
+      "reportGeneration": null
+    },
+    "limits": {
+      "max_transactions": null,
+      "max_volume": null
+    },
+    "usagePercentage": {
+      "transactions": null,
+      "volume": null
+    },
+    "overLimit": false
+  },
+  "financialSnapshot": {
+    "revenue": 260800.8,
+    "expenses": 100930,
+    "netIncome": 27497.63
+  },
+  "transactionSummary": {
+    "totalTransactions": 10899,
+    "openReviews": 18
+  },
+  "ledgerStatus": {
+    "ledgerEntries": 25926,
+    "status": "active"
+  },
+  "openReviews": [],
+  "dataQualityScore": null,
+  "recentActivity": [],
+  "recentAIClassifications": [],
+  "recentUploads": []
+}

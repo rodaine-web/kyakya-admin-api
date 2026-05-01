@@ -1,0 +1,57 @@
+{
+  "review": {
+    "id": 1,
+    "business_id": 1,
+    "original_message": "Bought new pedicure chair for 1200",
+    "confidence_score": 6.1,
+    "confidence_band": "low",
+    "risk_reasons": [
+      "asset_vs_expense"
+    ],
+    "status": "pending_lead_approval",
+    "priority": "high",
+    "requires_lead_approval": true
+  },
+  "interventions": [
+    {
+      "id": 10,
+      "review_item_id": 1,
+      "intervention_type": "requested_lead_approval",
+      "human_decision": {
+        "status": "pending_lead_approval"
+      },
+      "reason": "High-value asset classification needs approval",
+      "created_at": "2026-05-01T15:30:00.000Z"
+    }
+  ],
+  "clarifications": [
+    {
+      "id": 3,
+      "review_item_id": 1,
+      "drafted_question": "Was this chair financed or paid in cash?",
+      "final_question": "Was this chair financed or paid in cash?",
+      "status": "draft",
+      "created_at": "2026-05-01T15:20:00.000Z"
+    }
+  ],
+  "data": {
+    "review": {
+      "id": "1",
+      "businessId": "1",
+      "confidenceScore": 6.1,
+      "confidenceBand": "low",
+      "routingTarget": "back_office",
+      "postingDecision": "back_office",
+      "riskReasons": ["asset_vs_expense"],
+      "status": "pending_lead_approval",
+      "priority": "high",
+      "requiresLeadApproval": true
+    },
+    "interventions": [],
+    "clarifications": []
+  },
+  "meta": {
+    "requestId": "2fe52c6c-bd99-4810-a737-6e7edc4c598f",
+    "generatedAt": "2026-05-01T16:00:00.000Z"
+  }
+}

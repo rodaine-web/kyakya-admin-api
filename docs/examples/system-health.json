@@ -1,0 +1,15 @@
+{
+  "requestId": "2fe52c6c-bd99-4810-a737-6e7edc4c598f",
+  "apiStatus": "ok",
+  "dbStatus": "ok",
+  "queueStatus": "not_configured",
+  "aiServiceStatus": "not_configured",
+  "uploadParserStatus": "ok",
+  "errorRate": 0,
+  "failedJobs": 2,
+  "openDataQualityIssues": 0,
+  "slowQueries": [],
+  "reportGenerationFailures": 0,
+  "appVersion": "0.1.0",
+  "environment": "development"
+}

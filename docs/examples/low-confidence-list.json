@@ -1,0 +1,20 @@
+{
+  "page": 1,
+  "limit": 25,
+  "total": 1,
+  "items": [
+    {
+      "id": 1,
+      "business_id": 1,
+      "original_message": "Deposit from owner or client maybe",
+      "confidence_score": 4.8,
+      "confidence_band": "low",
+      "risk_reasons": [
+        "owner_contribution_vs_revenue",
+        "unclear_counterparty"
+      ],
+      "status": "new",
+      "priority": "urgent"
+    }
+  ]
+}

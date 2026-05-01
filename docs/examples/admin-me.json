@@ -1,0 +1,40 @@
+{
+  "data": {
+    "id": "admin_3",
+    "numericId": 3,
+    "name": "Admin",
+    "email": "accounting_lead@kyakya.local",
+    "role": "accounting_lead",
+    "avatar": null,
+    "permissions": [
+      "businesses:view",
+      "accounting_reviews:view",
+      "accounting_reviews:assign",
+      "accounting_reviews:resolve",
+      "accounting_reviews:post",
+      "accounting_reviews:approve_high_risk",
+      "journal_entries:view",
+      "journal_entries:create",
+      "journal_entries:reverse",
+      "ledger:view",
+      "chart_of_accounts:view",
+      "chart_of_accounts:manage",
+      "trial_balance:view",
+      "reports:view",
+      "reports:debug",
+      "ai_reasoning:view",
+      "ai_supervision:chat",
+      "business_memory:view",
+      "business_memory:manage",
+      "industry_playbooks:view",
+      "industry_playbooks:manage",
+      "data_quality:view",
+      "data_quality:resolve",
+      "audit_logs:view"
+    ]
+  },
+  "meta": {
+    "requestId": "2fe52c6c-bd99-4810-a737-6e7edc4c598f",
+    "generatedAt": "2026-05-01T16:00:00.000Z"
+  }
+}

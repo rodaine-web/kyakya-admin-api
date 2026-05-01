@@ -1,0 +1,37 @@
+{
+  "page": 1,
+  "limit": 25,
+  "total": 1,
+  "items": [
+    {
+      "id": 1,
+      "name": "Marc Nail Salon",
+      "industry": "Nail salon",
+      "stage": "active",
+      "owner_email": "marc@kyakya.local",
+      "plan": "kyakya_pro",
+      "subscription_status": "active",
+      "created_at": "2026-05-01T14:00:00.000Z"
+    }
+  ],
+  "data": [
+    {
+      "id": 1,
+      "businessId": 1,
+      "name": "Marc Nail Salon",
+      "currency": "USD",
+      "planKey": "kyakya_pro",
+      "planDisplayName": "Kyakya Pro"
+    }
+  ],
+  "pagination": {
+    "page": 1,
+    "limit": 25,
+    "total": 1,
+    "totalPages": 1
+  },
+  "meta": {
+    "requestId": "2fe52c6c-bd99-4810-a737-6e7edc4c598f",
+    "generatedAt": "2026-05-01T16:00:00.000Z"
+  }
+}

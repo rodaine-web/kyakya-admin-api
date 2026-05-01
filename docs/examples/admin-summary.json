@@ -1,0 +1,70 @@
+{
+  "totalBusinesses": 42,
+  "activeBusinesses": 39,
+  "newBusinessesThisMonth": 6,
+  "paidBusinesses": 18,
+  "freeBusinesses": 21,
+  "pilotBusinesses": 3,
+  "churnedBusinesses": 1,
+  "suspendedBusinesses": 2,
+  "mrr": 0,
+  "totalTransactionVolume": 158256.74,
+  "totalTransactionsProcessed": 10899,
+  "openReviewItems": 18,
+  "failedUploads": 2,
+  "businessesWithDataQualityIssues": 0,
+  "businessesOverPlanLimits": 0,
+  "accountingAlerts": [],
+  "recentBusinesses": [
+    {
+      "id": 1,
+      "name": "Marc Nail Salon",
+      "industry": "Nail salon",
+      "created_at": "2026-05-01T14:00:00.000Z"
+    }
+  ],
+  "recentReviewItems": [
+    {
+      "id": 119767,
+      "business_id": 1,
+      "raw_message": "Magnolia Bridal House payment on INV-202604-005",
+      "needs_followup": true,
+      "created_at": "2026-05-12T20:00:00.000Z"
+    }
+  ],
+  "recentAdminActions": [],
+  "mrrCents": 0,
+  "currency": "USD",
+  "bookkeptValueUsdCents": 15825674,
+  "transactionsRecordedCount": 10899,
+  "openReviews": 18,
+  "dataIssues": 0,
+  "systemStatus": "healthy",
+  "systemHealth": {
+    "api": "ok",
+    "database": "ok"
+  },
+  "data": {
+    "totalBusinesses": 42,
+    "activeBusinesses": 39,
+    "newBusinessesThisMonth": 6,
+    "paidBusinesses": 18,
+    "freeBusinesses": 21,
+    "pilotBusinesses": 3,
+    "mrrCents": 0,
+    "currency": "USD",
+    "bookkeptValueUsdCents": 15825674,
+    "transactionsRecordedCount": 10899,
+    "openReviews": 18,
+    "failedUploads": 2,
+    "dataIssues": 0,
+    "systemStatus": "healthy",
+    "recentBusinesses": [],
+    "recentReviewItems": [],
+    "recentAdminActions": []
+  },
+  "meta": {
+    "requestId": "2fe52c6c-bd99-4810-a737-6e7edc4c598f",
+    "generatedAt": "2026-05-01T16:00:00.000Z"
+  }
+}

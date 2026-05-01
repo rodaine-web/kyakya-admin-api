@@ -1,0 +1,16 @@
+{
+  "data": [
+    {
+      "date": "2026-05-01",
+      "value": 12345,
+      "valueCents": 1234500
+    }
+  ],
+  "meta": {
+    "metric": "bookkept_value",
+    "range": "30d",
+    "currency": "USD",
+    "requestId": "2fe52c6c-bd99-4810-a737-6e7edc4c598f",
+    "generatedAt": "2026-05-01T16:00:00.000Z"
+  }
+}

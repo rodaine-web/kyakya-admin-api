@@ -1,0 +1,29 @@
+{
+  "name": "kyakya-admin-api",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Internal Kyakya Admin API for SaaS operations and accounting engine visibility.",
+  "main": "src/server.js",
+  "type": "commonjs",
+  "scripts": {
+    "dev": "NODE_ENV=development node --watch src/server.js",
+    "start": "node src/server.js",
+    "migrate": "node scripts/migrate.js",
+    "bootstrap:admin": "node scripts/bootstrap-admin.js",
+    "admin:create-dev": "node scripts/create-dev-admin.js",
+    "check:schema": "node scripts/check-schema.js",
+    "test": "node --test test/*.test.js",
+    "test:integration": "node --test test/integration/*.test.js",
+    "smoke": "RUN_INTEGRATION_TESTS=1 node --test test/integration/*.test.js",
+    "check": "node --check src/server.js && node --check src/app.js && node --check src/services/accounting/index.js && node --check src/services/reports/index.js && node --check src/services/accountingOps/index.js && node --check src/services/aiRouting/index.js && node --check src/utils/money.js && node --check scripts/migrate.js && node --check scripts/bootstrap-admin.js && node --check scripts/create-dev-admin.js && node --check scripts/check-schema.js"
+  },
+  "dependencies": {
+    "bcrypt": "^6.0.0",
+    "cors": "^2.8.6",
+    "dotenv": "^17.4.2",
+    "express": "^5.2.1",
+    "jsonwebtoken": "^9.0.3",
+    "pg": "^8.20.0"
+  },
+  "devDependencies": {}
+}

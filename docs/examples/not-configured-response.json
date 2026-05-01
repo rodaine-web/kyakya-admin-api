@@ -1,0 +1,10 @@
+{
+  "data": {
+    "status": "not_configured",
+    "message": "External service is not configured."
+  },
+  "meta": {
+    "requestId": "2fe52c6c-bd99-4810-a737-6e7edc4c598f",
+    "generatedAt": "2026-05-01T16:00:00.000Z"
+  }
+}

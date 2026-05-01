@@ -1,0 +1,644 @@
+openapi: 3.0.3
+info:
+  title: Kyakya Admin API
+  version: 0.1.0
+  description: Internal Admin Hub API for Kyakya operations, accounting ops, reports, and system health.
+servers:
+  - url: http://localhost:4000
+    description: Local development
+tags:
+  - name: Auth
+  - name: Dashboard
+  - name: Businesses
+  - name: Accounting Ops
+  - name: Internal Ask Kyakya
+  - name: System Health
+security:
+  - AdminBearerAuth: []
+paths:
+  /admin/auth/login:
+    post:
+      tags: [Auth]
+      summary: Admin login
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email, password]
+              properties:
+                email:
+                  type: string
+                  format: email
+                password:
+                  type: string
+      responses:
+        "200":
+          description: Admin token and public admin profile.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  token:
+                    type: string
+                  admin:
+                    $ref: "#/components/schemas/Admin"
+        "401":
+          $ref: "#/components/responses/Error"
+  /admin/auth/me:
+    get:
+      tags: [Auth]
+      summary: Get current admin
+      responses:
+        "200":
+          description: Current admin.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  admin:
+                    $ref: "#/components/schemas/Admin"
+        "401":
+          $ref: "#/components/responses/Error"
+  /admin/me:
+    get:
+      tags: [Auth]
+      summary: Lovable admin identity
+      responses:
+        "200":
+          description: Current admin identity with permissions.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    $ref: "#/components/schemas/AdminIdentity"
+                  meta:
+                    $ref: "#/components/schemas/Meta"
+  /admin/summary:
+    get:
+      tags: [Dashboard]
+      summary: Admin dashboard summary
+      description: Requires `dashboard:view`.
+      responses:
+        "200":
+          description: Admin dashboard metrics.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AdminSummary"
+        "403":
+          $ref: "#/components/responses/Error"
+  /admin/summary/series:
+    get:
+      tags: [Dashboard]
+      summary: Dashboard pre-aggregated chart series
+      parameters:
+        - name: metric
+          in: query
+          schema:
+            type: string
+            enum: [businesses, mrr, bookkept_value, transactions, reviews, failed_uploads, data_issues]
+        - name: range
+          in: query
+          schema:
+            type: string
+            enum: [7d, 30d, 90d, 12m]
+      responses:
+        "200":
+          description: Pre-aggregated series data.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        date: { type: string, format: date }
+                        value: { type: number }
+                        valueCents: { type: integer, nullable: true }
+                  meta:
+                    $ref: "#/components/schemas/Meta"
+  /admin/businesses:
+    get:
+      tags: [Businesses]
+      summary: List businesses
+      description: Requires `businesses:view`.
+      parameters:
+        - $ref: "#/components/parameters/Page"
+        - $ref: "#/components/parameters/Limit"
+        - name: search
+          in: query
+          schema: { type: string }
+        - name: plan
+          in: query
+          schema:
+            type: string
+            enum: [free, kyakya_plus, kyakya_pro, kyakya_pro_plus]
+        - name: subscriptionStatus
+          in: query
+          schema:
+            type: string
+            enum: [active, inactive, trialing, past_due, canceled, suspended]
+        - name: industry
+          in: query
+          schema: { type: string }
+        - name: sortBy
+          in: query
+          schema: { type: string }
+        - name: sortDirection
+          in: query
+          schema:
+            type: string
+            enum: [asc, desc]
+      responses:
+        "200":
+          description: Paginated business list.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PaginatedBusinesses"
+  /admin/businesses/{businessId}:
+    get:
+      tags: [Businesses]
+      summary: Business detail
+      description: Requires `businesses:view`.
+      parameters:
+        - $ref: "#/components/parameters/BusinessId"
+      responses:
+        "200":
+          description: Business profile, users, subscription, usage, financial snapshot, and recent records.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BusinessDetail"
+        "400":
+          $ref: "#/components/responses/Error"
+        "404":
+          $ref: "#/components/responses/Error"
+  /admin/businesses/{businessId}/overview:
+    get:
+      tags: [Businesses]
+      summary: Business overview metrics
+      parameters:
+        - $ref: "#/components/parameters/BusinessId"
+      responses:
+        "200":
+          description: Counts, money, health, and status fields for business detail.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    $ref: "#/components/schemas/BusinessOverview"
+                  meta:
+                    $ref: "#/components/schemas/Meta"
+  /admin/accounting-ops/summary:
+    get:
+      tags: [Accounting Ops]
+      summary: Accounting Ops workload summary
+      description: Requires `accounting_reviews:view`.
+      responses:
+        "200":
+          description: Accounting Ops summary metrics.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AccountingOpsSummary"
+  /admin/accounting-ops/reviews:
+    get:
+      tags: [Accounting Ops]
+      summary: List accounting review items
+      description: Requires `accounting_reviews:view`.
+      parameters:
+        - $ref: "#/components/parameters/Page"
+        - $ref: "#/components/parameters/Limit"
+        - name: businessId
+          in: query
+          schema: { type: integer }
+        - name: confidenceBand
+          in: query
+          schema:
+            type: string
+            enum: [high, medium, low]
+        - name: status
+          in: query
+          schema:
+            type: string
+            enum: [new, assigned, needs_customer_clarification, clarification_sent, waiting_on_customer, customer_replied, ready_to_post, posted, resolved, escalated, ignored, pending_lead_approval]
+        - name: assignedToMe
+          in: query
+          schema: { type: boolean }
+      responses:
+        "200":
+          description: Paginated accounting review items.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PaginatedAccountingReviews"
+  /admin/accounting-ops/reviews/{reviewId}:
+    get:
+      tags: [Accounting Ops]
+      summary: Accounting review detail
+      description: Requires `accounting_reviews:view`.
+      parameters:
+        - $ref: "#/components/parameters/ReviewId"
+      responses:
+        "200":
+          description: Review with interventions and clarification requests.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AccountingReviewDetail"
+        "404":
+          $ref: "#/components/responses/Error"
+  /admin/accounting-ops/reviews/{reviewId}/post:
+    post:
+      tags: [Accounting Ops]
+      summary: Post an accounting review as a journal entry
+      description: Requires `accounting_reviews:post`. High-risk reviews require lead approval or `accounting_reviews:approve_high_risk`.
+      parameters:
+        - $ref: "#/components/parameters/ReviewId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PostReviewRequest"
+      responses:
+        "201":
+          description: Review posted with journal and ledger entries.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  review:
+                    $ref: "#/components/schemas/AccountingReview"
+                  posted:
+                    type: object
+                    properties:
+                      journalEntry: { type: object, additionalProperties: true }
+                      ledgerEntries:
+                        type: array
+                        items: { type: object, additionalProperties: true }
+        "400":
+          $ref: "#/components/responses/Error"
+        "403":
+          $ref: "#/components/responses/Error"
+  /admin/accounting-ops/confidence-monitor:
+    get:
+      tags: [Accounting Ops]
+      summary: Confidence monitor
+      description: Requires `accounting_reviews:view`.
+      responses:
+        "200":
+          description: Review counts and averages by confidence band.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  bands:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        confidence_band: { type: string }
+                        count: { type: integer }
+                        average_confidence: { type: number }
+  /admin/internal-ask-kyakya:
+    post:
+      tags: [Internal Ask Kyakya]
+      summary: Store an internal Ask Kyakya admin message
+      description: "Requires `ai_supervision:chat`. External AI is not configured yet; response includes `aiServiceStatus: not_configured`."
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [reason, message]
+              properties:
+                reason: { type: string }
+                message: { type: string }
+                businessId: { type: integer, nullable: true }
+                reviewItemId: { type: integer, nullable: true }
+                context: { type: object, additionalProperties: true }
+      responses:
+        "201":
+          description: Stored admin and assistant placeholder messages.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  adminMessage: { type: object, additionalProperties: true }
+                  assistantMessage: { type: object, additionalProperties: true }
+                  aiServiceStatus:
+                    type: string
+                    enum: [not_configured]
+  /admin/system-health:
+    get:
+      tags: [System Health]
+      summary: System health
+      description: Requires `system_health:view`.
+      responses:
+        "200":
+          description: API, DB, and integration health.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SystemHealth"
+components:
+  securitySchemes:
+    AdminBearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+  parameters:
+    Page:
+      name: page
+      in: query
+      schema:
+        type: integer
+        minimum: 1
+        default: 1
+    Limit:
+      name: limit
+      in: query
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 250
+        default: 25
+    BusinessId:
+      name: businessId
+      in: path
+      required: true
+      schema:
+        type: integer
+        minimum: 1
+    ReviewId:
+      name: reviewId
+      in: path
+      required: true
+      schema:
+        type: integer
+        minimum: 1
+  responses:
+    Error:
+      description: Error response.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+  schemas:
+    ErrorResponse:
+      type: object
+      properties:
+        error:
+          type: object
+          properties:
+            code: { type: string }
+            message: { type: string }
+            details:
+              type: object
+              additionalProperties: true
+        meta:
+          type: object
+          properties:
+            requestId: { type: string }
+    Admin:
+      type: object
+      properties:
+        id: { type: integer }
+        email: { type: string, format: email }
+        name: { type: string, nullable: true }
+        role:
+          type: string
+          enum: [super_admin, founder_admin, accounting_lead, bookkeeper, support_admin, billing_admin, engineering_admin, qa_admin, read_only_admin]
+        status: { type: string }
+    AdminIdentity:
+      allOf:
+        - $ref: "#/components/schemas/Admin"
+        - type: object
+          properties:
+            numericId: { type: integer }
+            avatar: { type: string, nullable: true }
+            permissions:
+              type: array
+              items: { type: string }
+    Meta:
+      type: object
+      properties:
+        requestId: { type: string }
+        generatedAt: { type: string, format: date-time }
+    Pagination:
+      type: object
+      properties:
+        page: { type: integer }
+        limit: { type: integer }
+        total: { type: integer }
+        items:
+          type: array
+          items: {}
+    AdminSummary:
+      type: object
+      properties:
+        totalBusinesses: { type: integer }
+        activeBusinesses: { type: integer }
+        newBusinessesThisMonth: { type: integer }
+        paidBusinesses: { type: integer }
+        freeBusinesses: { type: integer }
+        pilotBusinesses: { type: integer }
+        churnedBusinesses: { type: integer }
+        suspendedBusinesses: { type: integer }
+        mrr: { type: number }
+        totalTransactionVolume: { type: number }
+        totalTransactionsProcessed: { type: integer }
+        openReviewItems: { type: integer }
+        failedUploads: { type: integer }
+        businessesWithDataQualityIssues: { type: integer }
+        businessesOverPlanLimits: { type: integer }
+        accountingAlerts:
+          type: array
+          items: {}
+        recentBusinesses:
+          type: array
+          items: { type: object, additionalProperties: true }
+        recentReviewItems:
+          type: array
+          items: { type: object, additionalProperties: true }
+        recentAdminActions:
+          type: array
+          items: { type: object, additionalProperties: true }
+        systemHealth:
+          type: object
+          additionalProperties: true
+    PaginatedBusinesses:
+      allOf:
+        - $ref: "#/components/schemas/Pagination"
+        - type: object
+          properties:
+            items:
+              type: array
+              items:
+                type: object
+                additionalProperties: true
+    BusinessDetail:
+      type: object
+      properties:
+        business: { type: object, additionalProperties: true }
+        owner: { type: object, nullable: true, additionalProperties: true }
+        users:
+          type: array
+          items: { type: object, additionalProperties: true }
+        subscription: { type: object, additionalProperties: true }
+        usage: { type: object, additionalProperties: true }
+        financialSnapshot: { type: object, additionalProperties: true }
+        transactionSummary: { type: object, additionalProperties: true }
+        ledgerStatus: { type: object, additionalProperties: true }
+        openReviews:
+          type: array
+          items: { type: object, additionalProperties: true }
+        dataQualityScore:
+          type: number
+          nullable: true
+        recentActivity:
+          type: array
+          items: { type: object, additionalProperties: true }
+        recentAIClassifications:
+          type: array
+          items: { type: object, additionalProperties: true }
+        recentUploads:
+          type: array
+          items: { type: object, additionalProperties: true }
+    BusinessOverview:
+      type: object
+      properties:
+        businessId: { type: string }
+        transactionCount: { type: integer }
+        reviewCount: { type: integer }
+        openReviewCount: { type: integer }
+        mrrCents: { type: integer }
+        currency: { type: string }
+        dataHealthScore: { type: number }
+        ledgerStatus: { type: string }
+        lastActiveAt: { type: string, nullable: true }
+        bookkeptValueCents: { type: integer }
+        bookkeptValueUsdCents: { type: integer, nullable: true }
+        fxToUsd: { type: number, nullable: true }
+        fxStatus: { type: string }
+        failedUploadCount: { type: integer }
+        dataQualityIssueCount: { type: integer }
+        planKey: { type: string }
+        planDisplayName: { type: string }
+    AccountingOpsSummary:
+      type: object
+      properties:
+        assignedToMe: { type: integer }
+        newReviews: { type: integer }
+        lowConfidenceItems: { type: integer }
+        waitingOnCustomer: { type: integer }
+        readyToPost: { type: integer }
+        postedToday: { type: integer }
+        averageKyakyaConfidence: { type: number }
+        averageResolutionTime: { type: number }
+        escalatedItems: { type: integer }
+        pendingLeadApproval: { type: integer }
+        rulesCreatedThisWeek: { type: integer }
+        topReviewReasons:
+          type: array
+          items: { type: object, additionalProperties: true }
+        recentInterventions:
+          type: array
+          items: { type: object, additionalProperties: true }
+    AccountingReview:
+      type: object
+      properties:
+        id: { type: integer }
+        business_id: { type: integer }
+        user_id: { type: integer, nullable: true }
+        original_message: { type: string, nullable: true }
+        detected_intent: { type: string, nullable: true }
+        parsed_fields: { type: object, additionalProperties: true }
+        suggested_accounting_treatment: { type: object, additionalProperties: true }
+        suggested_journal_entry: { type: object, additionalProperties: true }
+        confidence_score: { type: number, nullable: true }
+        confidence_band:
+          type: string
+          enum: [high, medium, low]
+        risk_reasons:
+          type: array
+          items: { type: string }
+        status: { type: string }
+        priority: { type: string }
+        assigned_admin_id: { type: integer, nullable: true }
+        requires_lead_approval: { type: boolean }
+        approved_by_admin_id: { type: integer, nullable: true }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+    PaginatedAccountingReviews:
+      allOf:
+        - $ref: "#/components/schemas/Pagination"
+        - type: object
+          properties:
+            items:
+              type: array
+              items:
+                $ref: "#/components/schemas/AccountingReview"
+    AccountingReviewDetail:
+      type: object
+      properties:
+        review:
+          $ref: "#/components/schemas/AccountingReview"
+        interventions:
+          type: array
+          items: { type: object, additionalProperties: true }
+        clarifications:
+          type: array
+          items: { type: object, additionalProperties: true }
+    PostReviewRequest:
+      type: object
+      required: [reason]
+      properties:
+        reason: { type: string }
+        date: { type: string, format: date }
+        memo: { type: string }
+        lines:
+          type: array
+          items:
+            type: object
+            properties:
+              accountId: { type: integer }
+              debit: { type: number, default: 0 }
+              credit: { type: number, default: 0 }
+              memo: { type: string }
+    SystemHealth:
+      type: object
+      properties:
+        requestId: { type: string }
+        apiStatus: { type: string, enum: [ok] }
+        dbStatus: { type: string, enum: [ok] }
+        queueStatus: { type: string, enum: [not_configured] }
+        aiServiceStatus: { type: string, enum: [not_configured] }
+        uploadParserStatus: { type: string }
+        errorRate: { type: number }
+        failedJobs: { type: integer }
+        openDataQualityIssues: { type: integer }
+        slowQueries:
+          type: array
+          items: {}
+        reportGenerationFailures: { type: integer }
+        appVersion: { type: string }
+        environment: { type: string }
