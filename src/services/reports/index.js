@@ -142,7 +142,9 @@ async function ratios(db, businessId, query = {}) {
     ratio("gross_margin", "Gross Margin", "gross profit / revenue", pl.grossProfit, pl.revenue, "percent"),
     ratio("net_margin", "Net Profit Margin", "net income / revenue", pl.netIncome, pl.revenue, "percent"),
     ratio("current_ratio", "Current Ratio", "current assets / current liabilities", total(bs.assets.filter((line) => line.subtype !== "fixed")), total(bs.liabilities.filter((line) => line.subtype !== "noncurrent"))),
+    ratio("quick_ratio", "Quick Ratio", "(cash + accounts receivable) / current liabilities", quickAssets(bs.assets), total(bs.liabilities.filter((line) => line.subtype !== "noncurrent"))),
     ratio("debt_to_equity", "Debt-to-Equity", "total liabilities / total equity", bs.totalLiabilities, bs.totalEquity),
+    ratio("return_on_assets", "Return on Assets", "net income / total assets", pl.netIncome, bs.totalAssets, "percent"),
   ];
   return { period: query, ratios: ratioRows, sourceReportLines: { profitLoss: pl, balanceSheet: bs } };
 }
@@ -230,6 +232,15 @@ function sum(lines, type) {
 
 function total(lines) {
   return lines.reduce((n, line) => n + Number(line.amount || 0), 0);
+}
+
+function quickAssets(assetLines = []) {
+  return assetLines
+    .filter((line) => {
+      const name = String(line.account || line.name || "").toLowerCase();
+      return name.includes("cash") || name.includes("checking") || name.includes("savings") || name.includes("receivable");
+    })
+    .reduce((n, line) => n + Number(line.amount || 0), 0);
 }
 
 module.exports = { profitLoss, balanceSheet, cashFlow, ratios, lineDrilldown };

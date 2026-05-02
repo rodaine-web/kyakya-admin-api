@@ -13,8 +13,11 @@
     "admin:create-dev": "node scripts/create-dev-admin.js",
     "check:schema": "node scripts/check-schema.js",
     "test": "node --test test/*.test.js",
+    "test:calculations": "node --test test/calculations.test.js test/financial-statements-regression.test.js",
     "test:integration": "node --test test/integration/*.test.js",
     "smoke": "RUN_INTEGRATION_TESTS=1 node --test test/integration/*.test.js",
+    "test:all": "npm run check && npm test && npm run test:calculations && npm run smoke",
+    "security:semgrep": "semgrep scan --config auto",
     "check": "node --check src/server.js && node --check src/app.js && node --check src/services/accounting/index.js && node --check src/services/reports/index.js && node --check src/services/accountingOps/index.js && node --check src/services/aiRouting/index.js && node --check src/utils/money.js && node --check scripts/migrate.js && node --check scripts/bootstrap-admin.js && node --check scripts/create-dev-admin.js && node --check scripts/check-schema.js"
   },
   "dependencies": {

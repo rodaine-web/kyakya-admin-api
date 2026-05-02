@@ -217,7 +217,18 @@ function createApp({ db = defaultDb } = {}) {
         db.query("SELECT * FROM transactions WHERE business_id = $1 ORDER BY created_at DESC LIMIT 10", [businessId]),
         db.query("SELECT * FROM chat_messages WHERE business_id = $1 ORDER BY created_at DESC LIMIT 10", [businessId]).catch(() => ({ rows: [] })),
       ]);
+      const business = normalizeBusinessRow({
+        ...(profile.rows[0] || { id: businessId }),
+        owner_email: users.rows[0]?.email || null,
+        owner_name: users.rows[0]?.name || users.rows[0]?.full_name || users.rows[0]?.display_name || null,
+        plan: subscription.plan,
+        subscription_status: subscription.status,
+        transaction_count: transactions.rows[0]?.count || 0,
+        open_reviews: reviews.rows.length,
+        last_active_at: activity.rows[0]?.created_at || profile.rows[0]?.updated_at || profile.rows[0]?.created_at || null,
+      });
       const detail = {
+        ...business,
         business: profile.rows[0] || null,
         businessId: profile.rows[0]?.id || businessId,
         currency: profile.rows[0]?.currency || "USD",
@@ -238,6 +249,38 @@ function createApp({ db = defaultDb } = {}) {
       res.json(objectResponse(req, detail));
     } catch (error) {
       sendError(res, error, "failed to read business");
+    }
+  });
+
+  admin.patch("/businesses/:businessId", requirePermission("businesses:manage"), async (req, res) => {
+    try {
+      requireReason(req);
+      const businessId = idParam(req.params.businessId, "businessId");
+      const updated = await db.transaction(async (client) => {
+        const before = await client.query("SELECT * FROM businesses WHERE id = $1", [businessId]);
+        if (!before.rows[0]) throw httpError(404, "business not found");
+        const fields = businessProfilePatchFields(req.body || {});
+        if (!fields.length) throw httpError(400, "at least one supported business profile field is required");
+        const assignments = fields.map((field, index) => `${field.column} = $${index + 2}`);
+        const result = await client.query(
+          `
+          UPDATE businesses
+          SET ${assignments.join(", ")}
+          WHERE id = $1
+          RETURNING *;
+          `,
+          [businessId, ...fields.map((field) => field.value)]
+        );
+        await writeAdminAudit(client, req, "business.profile.update", "business", businessId, {
+          beforeValue: before.rows[0],
+          afterValue: result.rows[0],
+          businessId,
+        });
+        return result.rows[0];
+      });
+      res.json(objectResponse(req, normalizeBusinessRow(updated)));
+    } catch (error) {
+      sendError(res, error, "failed to update business profile");
     }
   });
 
@@ -448,6 +491,32 @@ function createApp({ db = defaultDb } = {}) {
     }
   });
 
+  admin.patch("/transactions/:transactionId/review-status", requirePermission("accounting_reviews:resolve"), async (req, res) => {
+    try {
+      requireReason(req);
+      const transactionId = idParam(req.params.transactionId, "transactionId");
+      const status = enumValue(req.body.status || req.body.reviewStatus, REVIEW_STATUSES, "reviewStatus");
+      const updated = await db.transaction(async (client) => {
+        const before = await client.query("SELECT * FROM transactions WHERE id = $1 AND deleted_at IS NULL", [transactionId]);
+        if (!before.rows[0]) throw httpError(404, "transaction not found");
+        const needsFollowup = status === "needs_review";
+        const result = await client.query(
+          "UPDATE transactions SET needs_followup = $2 WHERE id = $1 RETURNING *",
+          [transactionId, needsFollowup]
+        );
+        await writeAdminAudit(client, req, "transaction.review_status.update", "transaction", transactionId, {
+          beforeValue: before.rows[0],
+          afterValue: result.rows[0],
+          businessId: result.rows[0].business_id,
+        });
+        return result.rows[0];
+      });
+      res.json(objectResponse(req, transactionSummary({ ...updated, ledger_status: updated.needs_followup ? "missing_ledger" : "posted" })));
+    } catch (error) {
+      sendError(res, error, "failed to update transaction review status");
+    }
+  });
+
   admin.get("/businesses/:businessId/ledger", requirePermission("ledger:view"), async (req, res) => {
     try {
       const { page, limit, offset } = pageParams(req.query);
@@ -524,7 +593,22 @@ function createApp({ db = defaultDb } = {}) {
 
   admin.get("/businesses/:businessId/journal-entries", requirePermission("journal_entries:view"), async (req, res) => {
     try {
-      const result = await db.query("SELECT * FROM transactions WHERE business_id = $1 AND intent = 'journal_entry' ORDER BY created_at DESC", [idParam(req.params.businessId, "businessId")]);
+      const result = await db.query(
+        `
+        SELECT transactions.*
+        FROM transactions
+        WHERE transactions.business_id = $1
+          AND transactions.deleted_at IS NULL
+          AND EXISTS (
+            SELECT 1
+            FROM ledger_entries
+            WHERE ledger_entries.business_id = transactions.business_id
+              AND ledger_entries.transaction_id = transactions.id
+          )
+        ORDER BY transactions.created_at DESC;
+        `,
+        [idParam(req.params.businessId, "businessId")]
+      );
       res.json({ items: result.rows });
     } catch (error) {
       sendError(res, error, "failed to read journal entries");
@@ -532,7 +616,22 @@ function createApp({ db = defaultDb } = {}) {
   });
   admin.get("/businesses/:businessId/journals", requirePermission("journal_entries:view"), async (req, res) => {
     try {
-      const result = await db.query("SELECT * FROM transactions WHERE business_id = $1 AND intent = 'journal_entry' ORDER BY created_at DESC", [idParam(req.params.businessId, "businessId")]);
+      const result = await db.query(
+        `
+        SELECT transactions.*
+        FROM transactions
+        WHERE transactions.business_id = $1
+          AND transactions.deleted_at IS NULL
+          AND EXISTS (
+            SELECT 1
+            FROM ledger_entries
+            WHERE ledger_entries.business_id = transactions.business_id
+              AND ledger_entries.transaction_id = transactions.id
+          )
+        ORDER BY transactions.created_at DESC;
+        `,
+        [idParam(req.params.businessId, "businessId")]
+      );
       res.json({ items: result.rows, data: result.rows, meta: meta(req) });
     } catch (error) {
       sendError(res, error, "failed to read journals");
@@ -560,7 +659,7 @@ function createApp({ db = defaultDb } = {}) {
   admin.get("/businesses/:businessId/journal-entries/:journalId", requirePermission("journal_entries:view"), async (req, res) => {
     try {
       const [journal, lines] = await Promise.all([
-        db.query("SELECT * FROM transactions WHERE business_id = $1 AND id = $2 AND intent = 'journal_entry'", [idParam(req.params.businessId, "businessId"), idParam(req.params.journalId, "journalId")]),
+        db.query("SELECT * FROM transactions WHERE business_id = $1 AND id = $2", [idParam(req.params.businessId, "businessId"), idParam(req.params.journalId, "journalId")]),
         db.query("SELECT * FROM ledger_entries WHERE business_id = $1 AND transaction_id = $2 ORDER BY id", [idParam(req.params.businessId, "businessId"), idParam(req.params.journalId, "journalId")]),
       ]);
       res.json({ journalEntry: journal.rows[0] || null, lines: lines.rows });
@@ -720,6 +819,9 @@ function createApp({ db = defaultDb } = {}) {
   admin.post("/accounting-ops/industry-playbooks/suggestions", requirePermission("industry_playbooks:manage"), industryPlaybookSuggestionCreateHandler(db));
   admin.get("/accounting-ops/data-quality", requirePermission("data_quality:view"), accountingOpsDataQualityHandler(db));
   admin.post("/internal-ask-kyakya", requirePermission("ai_supervision:chat"), internalAskKyakyaHandler(db));
+  admin.get("/accounting-scenarios", requirePermission("ai_supervision:view"), accountingScenariosListHandler(db));
+  admin.get("/accounting-scenarios/evaluation/latest", requirePermission("ai_supervision:view"), accountingScenarioLatestEvaluationHandler(db));
+  admin.get("/accounting-scenarios/:scenarioKey", requirePermission("ai_supervision:view"), accountingScenarioDetailHandler(db));
 
   admin.get("/reviews", requirePermission("accounting_reviews:view"), reviewsHandler(db));
   admin.get("/businesses/:businessId/reviews", requirePermission("accounting_reviews:view"), reviewsHandler(db));
@@ -769,9 +871,38 @@ function createApp({ db = defaultDb } = {}) {
 
   admin.get("/businesses/:businessId/ai-reasoning", requirePermission("ai_reasoning:view"), async (req, res) => {
     try {
-      const result = await db.query("SELECT * FROM transactions WHERE business_id = $1 ORDER BY created_at DESC LIMIT 100", [idParam(req.params.businessId, "businessId")]);
-      res.json({ items: result.rows.map((row) => ({ userMessage: row.raw_message, parsedIntent: row.intent, detectedAmount: row.amount, detectedVendorCustomer: row.party, suggestedCategory: row.category, finalCategory: row.category, reviewRequired: row.needs_followup, reasoningSummary: row.followup_question || null })) });
+      const result = await db.query(
+        `
+        SELECT *
+        FROM ai_reasoning_records
+        WHERE business_id = $1
+        ORDER BY created_at DESC
+        LIMIT 100;
+        `,
+        [idParam(req.params.businessId, "businessId")]
+      );
+      res.json({
+        items: result.rows.map((row) => ({
+          ...row,
+          userMessage: row.original_message,
+          parsedIntent: row.detected_intent,
+          detectedAmount: row.parsed_fields?.amount ?? null,
+          detectedVendorCustomer: row.parsed_fields?.counterparty ?? null,
+          suggestedCategory: row.parsed_fields?.category ?? null,
+          finalCategory: row.parsed_fields?.category ?? null,
+          reviewRequired: row.posting_decision !== "post",
+          reasoningSummary: row.suggested_follow_up || row.risk_reasons?.join?.(", ") || null,
+          confidenceScore: row.confidence_score == null ? null : Number(row.confidence_score),
+          confidenceBand: row.confidence_band,
+          postingDecision: row.posting_decision,
+          routingTarget: row.routing_target,
+        })),
+      });
     } catch (error) {
+      if (isMissingTable(error)) {
+        const result = await db.query("SELECT * FROM transactions WHERE business_id = $1 ORDER BY created_at DESC LIMIT 100", [idParam(req.params.businessId, "businessId")]);
+        return res.json({ items: result.rows.map((row) => ({ userMessage: row.raw_message, parsedIntent: row.intent, detectedAmount: row.amount, detectedVendorCustomer: row.party, suggestedCategory: row.category, finalCategory: row.category, reviewRequired: row.needs_followup, reasoningSummary: row.followup_question || null })) });
+      }
       sendError(res, error, "failed to read AI reasoning");
     }
   });
@@ -819,8 +950,12 @@ function createApp({ db = defaultDb } = {}) {
   admin.post("/uploads/:uploadId/retry", requirePermission("uploads:retry"), async (req, res) => {
     try {
       requireReason(req);
-      await db.transaction(async (client) => writeAdminAudit(client, req, "upload.retry", "upload", req.params.uploadId));
-      res.json({ id: req.params.uploadId, status: "retry_queued" });
+      const uploadId = idParam(req.params.uploadId, "uploadId");
+      const existing = await db.query("SELECT * FROM uploads WHERE id = $1 LIMIT 1", [uploadId]).catch((error) => isMissingTable(error) ? { rows: [], notConfigured: true } : Promise.reject(error));
+      if (existing.notConfigured) return res.status(501).json(notConfiguredResponse(req, "Upload parser storage is not configured yet."));
+      if (!existing.rows[0]) throw httpError(404, "upload not found");
+      await db.transaction(async (client) => writeAdminAudit(client, req, "upload.retry", "upload", req.params.uploadId, { beforeValue: existing.rows[0], businessId: existing.rows[0].business_id }));
+      res.status(501).json(notConfiguredResponse(req, "Upload retry parser is not configured yet."));
     } catch (error) {
       sendError(res, error, "failed to retry upload");
     }
@@ -966,13 +1101,86 @@ function ROLE_PERMISSIONS_FOR_ADMIN(role) {
 
 function normalizeBusinessRow(row) {
   const currency = row.currency || "USD";
+  const country = row.address_country || row.country || "US";
+  const normalizedCountry = country === "United States" ? "US" : country;
+  const plan = row.plan || "free";
+  const subscriptionStatus = row.subscription_status || row.subscriptionStatus || "inactive";
+  const createdAt = row.created_at || row.createdAt || null;
+  const lastActiveAt = row.last_active_at || row.updated_at || createdAt;
   return {
     ...row,
-    businessId: row.id,
+    id: row.id == null ? row.id : String(row.id),
+    businessId: row.id == null ? row.id : String(row.id),
     currency,
-    planKey: row.plan || "free",
-    planDisplayName: planDisplayName(row.plan || "free"),
+    name: row.name || row.legal_entity_name || `Business ${row.id}`,
+    ownerName: row.owner_name || row.ownerName || row.owner_email || row.ownerEmail || "Unknown owner",
+    ownerEmail: row.owner_email || row.ownerEmail || null,
+    industry: row.industry || row.business_type || row.type || "General",
+    city: row.address_city || row.city || "",
+    country: normalizedCountry,
+    locale: row.locale || "en-US",
+    fxToUsd: Number(row.fx_to_usd || row.fxToUsd || 1),
+    plan,
+    subscriptionStatus,
+    onboardingStatus: row.onboarding_status || row.stage || "completed",
+    dataHealth: row.data_health || "healthy",
+    dataHealthScore: Number(row.data_health_score || 100),
+    openReviews: Number(row.open_reviews || row.openReviews || 0),
+    transactionCount: Number(row.transaction_count || row.transactionCount || 0),
+    mrr: Number(row.mrr || row.mrr_cents || 0),
+    isPilot: Boolean(row.is_pilot || plan === "pilot"),
+    isDemo: Boolean(row.is_demo),
+    lastActiveAt,
+    createdAt,
+    planKey: plan,
+    planDisplayName: planDisplayName(plan),
   };
+}
+
+function businessProfilePatchFields(body) {
+  const aliases = {
+    name: "name",
+    legalEntityName: "legal_entity_name",
+    legal_entity_name: "legal_entity_name",
+    industry: "industry",
+    type: "type",
+    businessType: "business_type",
+    business_type: "business_type",
+    stage: "stage",
+    status: "status",
+    businessEmail: "business_email",
+    business_email: "business_email",
+    businessPhone: "business_phone",
+    business_phone: "business_phone",
+    website: "website",
+    defaultCurrency: "default_currency",
+    default_currency: "default_currency",
+    fiscalYearStart: "fiscal_year_start",
+    fiscal_year_start: "fiscal_year_start",
+    addressStreet: "address_street",
+    address_street: "address_street",
+    addressUnit: "address_unit",
+    address_unit: "address_unit",
+    addressCity: "address_city",
+    address_city: "address_city",
+    addressRegion: "address_region",
+    address_region: "address_region",
+    addressPostalCode: "address_postal_code",
+    address_postal_code: "address_postal_code",
+    addressCountry: "address_country",
+    address_country: "address_country",
+    timeZone: "time_zone",
+    time_zone: "time_zone",
+  };
+  const seen = new Set();
+  return Object.entries(aliases)
+    .filter(([key]) => Object.prototype.hasOwnProperty.call(body, key))
+    .map(([key, column]) => ({ column, value: body[key] }))
+    .filter((field) => {
+      if (seen.has(field.column)) return false;
+      seen.add(field.column);
+      return true;
+    });
 }
 
 function normalizeAccountingReview(row = {}) {
@@ -1002,6 +1210,32 @@ function normalizeAccountingReview(row = {}) {
     requiresLeadApproval: Boolean(row.requires_lead_approval),
     createdAt: row.created_at || null,
     updatedAt: row.updated_at || null,
+  };
+}
+
+function normalizeAccountingScenario(row = {}) {
+  return {
+    id: row.id == null ? null : String(row.id),
+    scenarioKey: row.scenario_key || row.scenarioKey || null,
+    industry: row.industry || "general",
+    title: row.title || "",
+    customerPrompt: row.customer_prompt || row.customerPrompt || "",
+    expectedIntent: row.expected_intent || row.expectedIntent || "",
+    expectedPostingDecision: row.expected_posting_decision || row.expectedPostingDecision || "",
+    expectedRoutingTarget: row.expected_routing_target ?? row.expectedRoutingTarget ?? null,
+    expectedConfidenceBand: row.expected_confidence_band || row.expectedConfidenceBand || null,
+    expectedFollowUp: row.expected_follow_up ?? row.expectedFollowUp ?? null,
+    expectedDebits: row.expected_debits || row.expectedDebits || [],
+    expectedCredits: row.expected_credits || row.expectedCredits || [],
+    expectedAccounts: row.expected_accounts || row.expectedAccounts || [],
+    expectedFinancialStatementImpact: row.expected_financial_statement_impact || row.expectedFinancialStatementImpact || {},
+    riskReasons: row.risk_reasons || row.riskReasons || [],
+    missingFields: row.missing_fields || row.missingFields || [],
+    tags: row.tags || [],
+    source: row.source || "seed",
+    status: row.status || "active",
+    createdAt: row.created_at || row.createdAt || null,
+    updatedAt: row.updated_at || row.updatedAt || null,
   };
 }
 
@@ -1151,7 +1385,7 @@ function businessOverviewHandler(db) {
     try {
       const businessId = idParam(req.params.businessId, "businessId");
       const [business, tx, reviews, subscription, uploads, quality, trialBalance] = await Promise.all([
-        db.query("SELECT id, name, currency, updated_at FROM businesses WHERE id = $1", [businessId]),
+        db.query("SELECT id, name, default_currency AS currency, created_at AS updated_at FROM businesses WHERE id = $1", [businessId]),
         db.query("SELECT COUNT(*)::int AS count, COALESCE(SUM(ABS(amount)), 0)::numeric AS value, MAX(created_at) AS last_active_at FROM transactions WHERE business_id = $1 AND deleted_at IS NULL", [businessId]),
         db.query("SELECT COUNT(*)::int AS count FROM transactions WHERE business_id = $1 AND deleted_at IS NULL AND needs_followup = true", [businessId]),
         getSubscription(db, businessId),
@@ -1184,6 +1418,101 @@ function businessOverviewHandler(db) {
       res.json(objectResponse(req, overview));
     } catch (error) {
       sendError(res, error, "failed to read business overview");
+    }
+  };
+}
+
+function accountingScenariosListHandler(db) {
+  return async (req, res) => {
+    try {
+      const { page, limit, offset } = pageParams(req.query);
+      const filters = ["status = 'active'"];
+      const params = [];
+      if (req.query.industry) {
+        params.push(String(req.query.industry));
+        filters.push(`industry = $${params.length}`);
+      }
+      if (req.query.search) {
+        params.push(`%${String(req.query.search).toLowerCase()}%`);
+        filters.push(`(LOWER(title) LIKE $${params.length} OR LOWER(customer_prompt) LIKE $${params.length} OR LOWER(scenario_key) LIKE $${params.length})`);
+      }
+      const result = await db.query(
+        `
+        SELECT *, COUNT(*) OVER()::int AS total_count
+        FROM accounting_scenarios
+        WHERE ${filters.join(" AND ")}
+        ORDER BY industry, scenario_key
+        LIMIT $${params.length + 1}
+        OFFSET $${params.length + 2};
+        `,
+        [...params, limit, offset]
+      ).catch((error) => isMissingTable(error) ? { rows: [] } : Promise.reject(error));
+      res.json(listResponse(req, { page, limit, total: Number(result.rows[0]?.total_count || 0), items: result.rows.map(stripCount).map(normalizeAccountingScenario) }));
+    } catch (error) {
+      sendError(res, error, "failed to read accounting scenarios");
+    }
+  };
+}
+
+function accountingScenarioDetailHandler(db) {
+  return async (req, res) => {
+    try {
+      const result = await db.query(
+        `
+        SELECT *
+        FROM accounting_scenarios
+        WHERE scenario_key = $1
+        LIMIT 1;
+        `,
+        [String(req.params.scenarioKey || "")]
+      ).catch((error) => isMissingTable(error) ? { rows: [] } : Promise.reject(error));
+      if (!result.rows[0]) throw httpError(404, "accounting scenario not found");
+      res.json(objectResponse(req, normalizeAccountingScenario(result.rows[0])));
+    } catch (error) {
+      sendError(res, error, "failed to read accounting scenario");
+    }
+  };
+}
+
+function accountingScenarioLatestEvaluationHandler(db) {
+  return async (req, res) => {
+    try {
+      const latest = await db.query(
+        `
+        SELECT run_id
+        FROM accounting_scenario_evaluations
+        ORDER BY created_at DESC
+        LIMIT 1;
+        `
+      ).catch((error) => isMissingTable(error) ? { rows: [] } : Promise.reject(error));
+      const runId = latest.rows[0]?.run_id;
+      if (!runId) return res.json(objectResponse(req, { runId: null, total: 0, passed: 0, failed: 0, items: [] }));
+      const rows = await db.query(
+        `
+        SELECT *
+        FROM accounting_scenario_evaluations
+        WHERE run_id = $1
+        ORDER BY scenario_key;
+        `,
+        [runId]
+      );
+      const items = rows.rows.map((row) => ({
+        scenarioKey: row.scenario_key,
+        passed: Boolean(row.passed),
+        expected: row.expected || {},
+        actual: row.actual || {},
+        mismatches: row.mismatches || [],
+        createdAt: row.created_at || null,
+      }));
+      res.json(objectResponse(req, {
+        runId,
+        total: items.length,
+        passed: items.filter((item) => item.passed).length,
+        failed: items.filter((item) => !item.passed).length,
+        items,
+      }));
+    } catch (error) {
+      sendError(res, error, "failed to read accounting scenario evaluation");
     }
   };
 }
@@ -1240,6 +1569,7 @@ function userSuspendHandler(db) {
 function userResendInviteHandler(db) {
   return async (req, res) => {
     try {
+      requireReason(req);
       const userId = idParam(req.params.userId, "userId");
       await db.transaction(async (client) => writeAdminAudit(client, req, "user.resend_invite", "user", userId));
       res.status(202).json(objectResponse(req, { userId: String(userId), deliveryStatus: "not_configured" }));

@@ -12,6 +12,7 @@ const REQUIRED_COLUMNS = {
   admin_users: ["id", "email", "password_hash", "role", "status"],
   admin_audit_logs: ["id", "actor_admin_id", "action", "target_type", "created_at"],
   accounting_review_items: ["id", "business_id", "confidence_score", "confidence_band", "routing_target", "posting_decision", "status", "priority"],
+  ai_reasoning_records: ["id", "business_id", "source_chat_message_id", "original_message", "detected_intent", "confidence_score", "confidence_band", "posting_decision", "routing_target"],
   bookkeeper_interventions: ["id", "review_item_id", "business_id", "admin_id", "intervention_type", "reason"],
   customer_clarification_requests: ["id", "review_item_id", "business_id", "drafted_question", "status"],
   business_memory_rules: ["id", "business_id", "rule_name", "trigger_type", "trigger_value", "status"],

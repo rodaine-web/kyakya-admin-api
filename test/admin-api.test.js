@@ -866,6 +866,74 @@ test("data quality list returns stored issue pagination", async () => {
   assert.equal(response.body.items[0].issue_key, "negative_cash");
 });
 
+test("accounting scenarios endpoints expose read-only seed library", async () => {
+  const scenarioRow = {
+    id: 12,
+    scenario_key: "cash_service_revenue",
+    industry: "general",
+    title: "Cash service revenue",
+    customer_prompt: "I got paid $400 cash for landscaping.",
+    expected_intent: "record_income",
+    expected_posting_decision: "post",
+    expected_routing_target: null,
+    expected_confidence_band: "high",
+    expected_debits: [{ account: "Cash", amount: 400 }],
+    expected_credits: [{ account: "Service Revenue", amount: 400 }],
+    expected_accounts: ["Cash", "Service Revenue"],
+    expected_financial_statement_impact: { revenue: 400, cash: 400 },
+    risk_reasons: [],
+    missing_fields: [],
+    tags: ["income"],
+    source: "seed",
+    status: "active",
+    total_count: 1,
+  };
+  const db = mockDb((sql, params) => {
+    if (sql.includes("COUNT(*) OVER()::int AS total_count")) {
+      assert.deepEqual(params.slice(-2), [25, 0]);
+      return { rows: [scenarioRow] };
+    }
+    if (sql.includes("WHERE scenario_key = $1")) {
+      assert.equal(params[0], "cash_service_revenue");
+      return { rows: [scenarioRow] };
+    }
+    return { rows: [] };
+  });
+  const app = createApp({ db });
+
+  const list = await request(app, "GET", "/admin/accounting-scenarios", { token: token("read_only_admin") });
+  assert.equal(list.status, 200);
+  assert.equal(list.body.total, 1);
+  assert.equal(list.body.items[0].scenarioKey, "cash_service_revenue");
+  assert.equal(list.body.items[0].expectedDebits[0].account, "Cash");
+
+  const detail = await request(app, "GET", "/admin/accounting-scenarios/cash_service_revenue", { token: token("read_only_admin") });
+  assert.equal(detail.status, 200);
+  assert.equal(detail.body.data.expectedPostingDecision, "post");
+});
+
+test("accounting scenario latest evaluation returns latest run summary", async () => {
+  const db = mockDb((sql) => {
+    if (sql.includes("SELECT run_id")) return { rows: [{ run_id: "run-1" }] };
+    if (sql.includes("FROM accounting_scenario_evaluations")) {
+      return {
+        rows: [
+          { scenario_key: "cash_service_revenue", passed: true, expected: { intent: "record_income" }, actual: { intent: "record_income" }, mismatches: [] },
+          { scenario_key: "future_service_deposit", passed: false, expected: {}, actual: {}, mismatches: ["postingDecision"] },
+        ],
+      };
+    }
+    return { rows: [] };
+  });
+  const app = createApp({ db });
+  const response = await request(app, "GET", "/admin/accounting-scenarios/evaluation/latest", { token: token("read_only_admin") });
+  assert.equal(response.status, 200);
+  assert.equal(response.body.data.runId, "run-1");
+  assert.equal(response.body.data.total, 2);
+  assert.equal(response.body.data.passed, 1);
+  assert.equal(response.body.data.failed, 1);
+});
+
 test("reviews, activity, and audit list endpoints are paginated", async () => {
   const db = mockDb((sql, params) => {
     assert.match(sql, /COUNT\(\*\) OVER\(\)::int AS total_count/);
