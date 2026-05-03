@@ -13,7 +13,7 @@ function pageParams(query = {}) {
 function sendError(res, error, fallback = "request failed") {
   const status = error.statusCode || error.status || 500;
   const requestId = res.req?.requestId;
-  const code = status === 401
+  const code = error.publicCode || error.apiCode || (typeof error.code === "string" && /^[A-Z_]+$/.test(error.code) ? error.code : null) || (status === 401
     ? "UNAUTHORIZED"
     : status === 403
       ? "FORBIDDEN"
@@ -23,7 +23,7 @@ function sendError(res, error, fallback = "request failed") {
           ? "BAD_REQUEST"
           : status === 409
             ? "CONFLICT"
-            : "SERVER_ERROR";
+            : "SERVER_ERROR");
   if (status >= 500) {
     console.error(fallback, error.message || error);
     return res.status(status).json({
@@ -37,16 +37,17 @@ function sendError(res, error, fallback = "request failed") {
   });
 }
 
-function httpError(statusCode, message) {
+function httpError(statusCode, message, code = null) {
   const error = new Error(message);
   error.statusCode = statusCode;
+  if (code) error.publicCode = code;
   return error;
 }
 
 function requireReason(req) {
   const reason = String(req.body?.reason || "").trim();
   if (!reason) {
-    throw httpError(400, "reason is required");
+    throw httpError(400, "reason is required", "REASON_REQUIRED");
   }
   return reason;
 }

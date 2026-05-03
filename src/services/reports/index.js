@@ -1,4 +1,5 @@
 const { dateWindow } = require("../accounting");
+const { toCents } = require("../../utils/money");
 
 async function profitLoss(db, businessId, query = {}) {
   const window = dateWindow(query, 1);
@@ -27,7 +28,7 @@ async function profitLoss(db, businessId, query = {}) {
     const amount = row.type === "income"
       ? Number(row.credits || 0) - Number(row.debits || 0)
       : Number(row.debits || 0) - Number(row.credits || 0);
-    return { accountId: row.account_id, account: row.name, type: row.type, amount };
+    return reportLine({ accountId: row.account_id, account: row.name, type: row.type, amount });
   });
   const revenue = sum(lines, "income");
   const costOfGoodsService = sum(lines, "cogs");
@@ -38,10 +39,15 @@ async function profitLoss(db, businessId, query = {}) {
     statement: "profit_loss",
     formula: "Net income = income - Cost of goods/service - operating expenses",
     revenue,
+    revenueCents: toCents(revenue),
     costOfGoodsService,
+    costOfGoodsServiceCents: toCents(costOfGoodsService),
     grossProfit,
+    grossProfitCents: toCents(grossProfit),
     operatingExpenses,
+    operatingExpensesCents: toCents(operatingExpenses),
     netIncome,
+    netIncomeCents: toCents(netIncome),
     lines,
     debug: { accountsIncluded: lines },
   };
@@ -75,14 +81,14 @@ async function balanceSheet(db, businessId, query = {}) {
     const debit = Number(row.debits || 0);
     const credit = Number(row.credits || 0);
     const debitNormal = ["asset", "expense", "cogs"].includes(row.type);
-    return { accountId: row.account_id, account: row.name, type: row.type, subtype: row.subtype, amount: debitNormal ? debit - credit : credit - debit };
+    return reportLine({ accountId: row.account_id, account: row.name, type: row.type, subtype: row.subtype, amount: debitNormal ? debit - credit : credit - debit });
   });
   const assets = lines.filter((line) => line.type === "asset");
   const liabilities = lines.filter((line) => line.type === "liability");
   const equityLines = lines.filter((line) => line.type === "equity");
   const retainedEarnings =
     sum(lines, "income") - sum(lines, "expense") - sum(lines, "cogs");
-  if (retainedEarnings !== 0) equityLines.push({ account: "Retained Earnings", type: "equity", amount: retainedEarnings });
+  if (retainedEarnings !== 0) equityLines.push(reportLine({ account: "Retained Earnings", type: "equity", amount: retainedEarnings }));
   const totalAssets = total(assets);
   const totalLiabilities = total(liabilities);
   const totalEquity = total(equityLines);
@@ -93,9 +99,13 @@ async function balanceSheet(db, businessId, query = {}) {
     liabilities,
     equity: equityLines,
     totalAssets,
+    totalAssetsCents: toCents(totalAssets),
     totalLiabilities,
+    totalLiabilitiesCents: toCents(totalLiabilities),
     totalEquity,
+    totalEquityCents: toCents(totalEquity),
     balanceDifference: totalAssets - totalLiabilities - totalEquity,
+    balanceDifferenceCents: toCents(totalAssets - totalLiabilities - totalEquity),
     isBalanced: Math.abs(totalAssets - totalLiabilities - totalEquity) < 0.01,
   };
 }
@@ -130,8 +140,11 @@ async function cashFlow(db, businessId, query = {}) {
     statement: "cash_flow",
     formula: "Net cash movement = debit movement in cash accounts - credit movement in cash accounts",
     cashIn,
+    cashInCents: toCents(cashIn),
     cashOut,
+    cashOutCents: toCents(cashOut),
     netCashMovement: cashIn - cashOut,
+    netCashMovementCents: toCents(cashIn - cashOut),
     sourceAccounts: ["Cash", "Checking Account", "Savings Account", "Cash on Hand"],
   };
 }
@@ -218,11 +231,25 @@ function ratio(key, label, formula, numerator, denominator, format = "multiple")
     label,
     formula,
     numerator,
+    numeratorCents: toCents(numerator),
     denominator,
+    denominatorCents: toCents(denominator),
     value,
     displayValue: value == null ? "N/A" : format === "percent" ? `${(value * 100).toFixed(1)}%` : `${value.toFixed(2)}x`,
     status: value == null ? "unknown" : "ok",
     reasonIfNa: value == null ? "Denominator is zero or unavailable." : null,
+  };
+}
+
+function reportLine(line) {
+  return {
+    ...line,
+    amountCents: toCents(line.amount),
+    accounts: line.accountId ? [line.accountId] : [],
+    formula: line.formula || null,
+    ledgerEntryIds: line.ledgerEntryIds || [],
+    sourceTransactionIds: line.sourceTransactionIds || [],
+    reconciled: line.reconciled ?? null,
   };
 }
 

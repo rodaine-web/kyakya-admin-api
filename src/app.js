@@ -455,7 +455,8 @@ function createApp({ db = defaultDb } = {}) {
         `,
         [...params, limit, offset]
       );
-      res.json({ page, limit, total: Number(result.rows[0]?.total_count || 0), items: result.rows.map(transactionSummary).map(stripCount) });
+      const items = result.rows.map(transactionSummary).map(stripCount);
+      res.json(listResponse(req, { page, limit, total: Number(result.rows[0]?.total_count || 0), items }));
     } catch (error) {
       sendError(res, error, "failed to read transactions");
     }
@@ -477,12 +478,12 @@ function createApp({ db = defaultDb } = {}) {
         db.query("SELECT * FROM audit_logs WHERE business_id = $1 AND transaction_id = $2 ORDER BY created_at DESC", [businessId, transactionId]).catch(() => ({ rows: [] })),
       ]);
       res.json({
-        transaction: transaction.rows[0] || null,
+        transaction: transaction.rows[0] ? transactionSummary(transaction.rows[0]) : null,
         originalInput: transaction.rows[0]?.raw_message || null,
         aiInterpretation: transaction.rows[0]?.metadata || null,
         finalCategory: transaction.rows[0]?.category || null,
         sourceDocument: null,
-        ledgerEntries: ledger.rows,
+        ledgerEntries: ledger.rows.map(ledgerEntryPayload),
         financialStatementImpact: statementImpact(ledger.rows),
         auditHistory: audit.rows,
       });
@@ -568,7 +569,8 @@ function createApp({ db = defaultDb } = {}) {
         `,
         [...params, limit, offset]
       );
-      res.json({ page, limit, total: Number(result.rows[0]?.total_count || 0), items: result.rows.map(stripCount) });
+      const items = result.rows.map(stripCount).map(ledgerEntryPayload);
+      res.json(listResponse(req, { page, limit, total: Number(result.rows[0]?.total_count || 0), items }));
     } catch (error) {
       sendError(res, error, "failed to read ledger");
     }
@@ -609,7 +611,8 @@ function createApp({ db = defaultDb } = {}) {
         `,
         [idParam(req.params.businessId, "businessId")]
       );
-      res.json({ items: result.rows });
+      const items = result.rows.map(journalPayload);
+      res.json(listResponse(req, { page: 1, limit: items.length, total: items.length, items }));
     } catch (error) {
       sendError(res, error, "failed to read journal entries");
     }
@@ -632,7 +635,8 @@ function createApp({ db = defaultDb } = {}) {
         `,
         [idParam(req.params.businessId, "businessId")]
       );
-      res.json({ items: result.rows, data: result.rows, meta: meta(req) });
+      const items = result.rows.map(journalPayload);
+      res.json(listResponse(req, { page: 1, limit: items.length, total: items.length, items }));
     } catch (error) {
       sendError(res, error, "failed to read journals");
     }
@@ -662,7 +666,7 @@ function createApp({ db = defaultDb } = {}) {
         db.query("SELECT * FROM transactions WHERE business_id = $1 AND id = $2", [idParam(req.params.businessId, "businessId"), idParam(req.params.journalId, "journalId")]),
         db.query("SELECT * FROM ledger_entries WHERE business_id = $1 AND transaction_id = $2 ORDER BY id", [idParam(req.params.businessId, "businessId"), idParam(req.params.journalId, "journalId")]),
       ]);
-      res.json({ journalEntry: journal.rows[0] || null, lines: lines.rows });
+      res.json(objectResponse(req, { journalEntry: journal.rows[0] ? journalPayload(journal.rows[0]) : null, lines: lines.rows.map(ledgerEntryPayload) }));
     } catch (error) {
       sendError(res, error, "failed to read journal entry");
     }
@@ -726,7 +730,7 @@ function createApp({ db = defaultDb } = {}) {
 
   admin.get("/businesses/:businessId/trial-balance", requirePermission("trial_balance:view"), async (req, res) => {
     try {
-      res.json(await accounting.getTrialBalance(db, idParam(req.params.businessId, "businessId"), req.query));
+      res.json(objectResponse(req, await accounting.getTrialBalance(db, idParam(req.params.businessId, "businessId"), req.query)));
     } catch (error) {
       sendError(res, error, "failed to read trial balance");
     }
@@ -806,6 +810,7 @@ function createApp({ db = defaultDb } = {}) {
   admin.post("/accounting-ops/reviews/:reviewId/resolve", requirePermission("accounting_reviews:resolve"), accountingOpsResolveHandler(db));
   admin.post("/accounting-ops/reviews/:reviewId/post", requirePermission("accounting_reviews:post"), accountingOpsPostHandler(db));
   admin.post("/accounting-ops/reviews/:reviewId/interventions", requirePermission("accounting_reviews:resolve"), accountingOpsInterventionHandler(db));
+  admin.post("/accounting-ops/interventions", requirePermission("accounting_reviews:resolve"), accountingOpsInterventionHandler(db));
   admin.get("/accounting-ops/low-confidence", requirePermission("accounting_reviews:view"), accountingOpsReviewsHandler(db, { confidenceBand: "low" }));
   admin.get("/accounting-ops/clarifications", requirePermission("accounting_reviews:view"), accountingOpsReviewsHandler(db, { statuses: ["needs_customer_clarification", "clarification_sent", "waiting_on_customer", "customer_replied"] }));
   admin.get("/accounting-ops/ready-to-post", requirePermission("accounting_reviews:view"), accountingOpsReviewsHandler(db, { statuses: ["ready_to_post", "pending_lead_approval"] }));
@@ -1047,7 +1052,7 @@ function createApp({ db = defaultDb } = {}) {
 function reportHandler(db, fn) {
   return async (req, res) => {
     try {
-      res.json(await fn(db, idParam(req.params.businessId, "businessId"), req.query));
+      res.json(objectResponse(req, await fn(db, idParam(req.params.businessId, "businessId"), req.query)));
     } catch (error) {
       sendError(res, error, "failed to read report");
     }
@@ -1384,19 +1389,25 @@ function businessOverviewHandler(db) {
   return async (req, res) => {
     try {
       const businessId = idParam(req.params.businessId, "businessId");
-      const [business, tx, reviews, subscription, uploads, quality, trialBalance] = await Promise.all([
+      const [business, tx, reviews, subscription, usage, uploads, quality, trialBalance, recentActivity] = await Promise.all([
         db.query("SELECT id, name, default_currency AS currency, created_at AS updated_at FROM businesses WHERE id = $1", [businessId]),
         db.query("SELECT COUNT(*)::int AS count, COALESCE(SUM(ABS(amount)), 0)::numeric AS value, MAX(created_at) AS last_active_at FROM transactions WHERE business_id = $1 AND deleted_at IS NULL", [businessId]),
         db.query("SELECT COUNT(*)::int AS count FROM transactions WHERE business_id = $1 AND deleted_at IS NULL AND needs_followup = true", [businessId]),
         getSubscription(db, businessId),
+        getUsage(db, businessId),
         db.query("SELECT COUNT(*)::int AS count FROM uploads WHERE business_id = $1 AND status IN ('failed', 'error')", [businessId]).catch((error) => isMissingTable(error) ? { rows: [{ count: 0 }] } : Promise.reject(error)),
         db.query("SELECT COUNT(*)::int AS count FROM data_quality_issues WHERE business_id = $1 AND status = 'open'", [businessId]).catch(() => ({ rows: [{ count: 0 }] })),
         accounting.getTrialBalance(db, businessId).catch(() => ({ isBalanced: false })),
+        db.query("SELECT * FROM transactions WHERE business_id = $1 AND deleted_at IS NULL ORDER BY created_at DESC LIMIT 10", [businessId]).catch(() => ({ rows: [] })),
       ]);
       const currency = business.rows[0]?.currency || "USD";
       const value = Number(tx.rows[0]?.value || 0);
       const usd = convertAmountToUsdCents(value, { currency, fxToUsd: 1 });
       const overview = {
+        business: business.rows[0] ? normalizeBusinessRow(business.rows[0]) : { id: String(businessId), businessId: String(businessId), currency },
+        subscription,
+        usage,
+        recentActivity: recentActivity.rows.map(transactionSummary),
         businessId: String(businessId),
         transactionCount: Number(tx.rows[0]?.count || 0),
         reviewCount: Number(reviews.rows[0]?.count || 0),
@@ -1834,7 +1845,7 @@ function accountingOpsStatusHandler(db) {
         const highRisk = review.requires_lead_approval || accountingOps.isHighRiskReview(review);
         const leadApproval = status === "ready_to_post" && highRisk;
         if (leadApproval && !hasPermission(req.admin.role, "accounting_reviews:approve_high_risk")) {
-          throw httpError(403, "high-risk review requires accounting lead approval");
+          throw httpError(403, "high-risk review requires accounting lead approval", "FORBIDDEN_ROLE");
         }
         const result = await client.query(
           `
@@ -1852,7 +1863,7 @@ function accountingOpsStatusHandler(db) {
         await writeAdminAudit(client, req, "accounting_review.status", "accounting_review", reviewId, { beforeValue: before.rows[0], afterValue: result.rows[0], businessId: result.rows[0].business_id });
         return result.rows[0];
       });
-      res.json(updated);
+      res.json(objectResponse(req, normalizeAccountingReview(updated)));
     } catch (error) {
       sendError(res, error, "failed to update accounting review status");
     }
@@ -1872,7 +1883,7 @@ function accountingOpsResolveHandler(db) {
         await writeAdminAudit(client, req, "accounting_review.resolve", "accounting_review", reviewId, { beforeValue: before.rows[0], afterValue: result.rows[0], businessId: result.rows[0].business_id });
         return result.rows[0];
       });
-      res.json(updated);
+      res.json(objectResponse(req, normalizeAccountingReview(updated)));
     } catch (error) {
       sendError(res, error, "failed to resolve accounting review");
     }
@@ -1893,7 +1904,7 @@ function accountingOpsPostHandler(db) {
         const highRisk = review.requires_lead_approval || accountingOps.isHighRiskReview(review);
         const canApproveHighRisk = hasPermission(req.admin.role, "accounting_reviews:approve_high_risk");
         if (highRisk && !review.approved_by_admin_id && !canApproveHighRisk) {
-          throw httpError(403, "high-risk review requires accounting lead approval before posting");
+          throw httpError(403, "high-risk review requires accounting lead approval before posting", "FORBIDDEN_ROLE");
         }
         const suggested = review.suggested_journal_entry || {};
         const lines = req.body.lines || suggested.lines || suggested.entries;
@@ -1921,7 +1932,7 @@ function accountingOpsPostHandler(db) {
         return { review: updated.rows[0], posted: created };
       });
       storeIdempotentResponse(req, "accounting_review.post", 201, result);
-      res.status(201).json(result);
+      res.status(201).json(objectResponse(req, result));
     } catch (error) {
       sendError(res, error, "failed to post accounting review");
     }
@@ -1932,9 +1943,9 @@ function accountingOpsInterventionHandler(db) {
   return async (req, res) => {
     try {
       const reason = requireReason(req);
-      const reviewId = idParam(req.params.reviewId, "reviewId");
-      if (!req.body.interventionType && !req.body.intervention_type) throw httpError(400, "interventionType is required");
-      const interventionType = enumValue(req.body.interventionType || req.body.intervention_type, accountingOps.INTERVENTION_TYPES, "interventionType");
+      const reviewId = idParam(req.params.reviewId || req.body.reviewItemId || req.body.review_item_id, "reviewId");
+      if (!req.body.interventionType && !req.body.intervention_type && !req.body.type) throw httpError(400, "interventionType is required");
+      const interventionType = enumValue(req.body.interventionType || req.body.intervention_type || req.body.type, accountingOps.INTERVENTION_TYPES, "interventionType");
       const created = await db.transaction(async (client) => {
         const review = await client.query("SELECT * FROM accounting_review_items WHERE id = $1 AND COALESCE(routing_target, 'back_office') = 'back_office'", [reviewId]);
         if (!review.rows[0]) throw httpError(404, "accounting review not found");
@@ -1942,7 +1953,7 @@ function accountingOpsInterventionHandler(db) {
         await writeAdminAudit(client, req, "accounting_review.intervention", "accounting_review", reviewId, { afterValue: intervention, businessId: review.rows[0].business_id });
         return intervention;
       });
-      res.status(201).json(created);
+      res.status(201).json(objectResponse(req, created));
     } catch (error) {
       sendError(res, error, "failed to create accounting intervention");
     }
@@ -1971,7 +1982,8 @@ function accountingOpsInterventionsHandler(db) {
         `,
         [...params, limit, offset]
       );
-      res.json({ page, limit, total: Number(result.rows[0]?.total_count || 0), items: result.rows.map(stripCount) });
+      const items = result.rows.map(stripCount);
+      res.json(listResponse(req, { page, limit, total: Number(result.rows[0]?.total_count || 0), items }));
     } catch (error) {
       sendError(res, error, "failed to read accounting interventions");
     }
@@ -1992,7 +2004,7 @@ function accountingOpsConfidenceMonitorHandler(db) {
         ORDER BY confidence_band;
         `
       );
-      res.json({ items: result.rows });
+      res.json(objectResponse(req, { items: result.rows, confidence: result.rows }));
     } catch (error) {
       sendError(res, error, "failed to read confidence monitor");
     }
@@ -2035,7 +2047,7 @@ function accountingOpsClarificationHandler(db) {
         await writeAdminAudit(client, req, "accounting_review.clarification", "accounting_review", reviewId, { afterValue: { request: request.rows[0], intervention }, businessId: row.business_id });
         return request.rows[0];
       });
-      res.status(201).json({ clarification: created, deliveryStatus: "not_configured" });
+      res.status(201).json(objectResponse(req, { clarification: created, deliveryStatus: "not_configured" }));
     } catch (error) {
       sendError(res, error, "failed to create clarification request");
     }
@@ -2217,17 +2229,19 @@ function internalAskKyakyaHandler(db) {
   return async (req, res) => {
     try {
       enforceInternalAskRateLimit(req);
-      const reason = requireReason(req);
-      const message = String(req.body.message || "").trim();
+      const reason = String(req.body.reason || "internal_ask_kyakya").trim();
+      const message = String(req.body.message || req.body.question || "").trim();
       if (!message) throw httpError(400, "message is required");
       const created = await db.transaction(async (client) => {
+        const reviewItemId = req.body.reviewItemId || req.body.review_item_id || req.body.contextReviewId || null;
+        const businessId = req.body.businessId || req.body.business_id || null;
         const adminMessage = await client.query(
           `
           INSERT INTO internal_kyakya_chats (admin_id, review_item_id, business_id, message_role, message, context)
           VALUES ($1,$2,$3,'admin',$4,$5::jsonb)
           RETURNING *;
           `,
-          [req.admin.id, req.body.reviewItemId || req.body.review_item_id || null, req.body.businessId || req.body.business_id || null, message, JSON.stringify(req.body.context || {})]
+          [req.admin.id, reviewItemId, businessId, message, JSON.stringify(req.body.context || {})]
         );
         const assistantMessage = await client.query(
           `
@@ -2235,12 +2249,12 @@ function internalAskKyakyaHandler(db) {
           VALUES ($1,$2,$3,'assistant',$4,$5::jsonb)
           RETURNING *;
           `,
-          [req.admin.id, req.body.reviewItemId || req.body.review_item_id || null, req.body.businessId || req.body.business_id || null, "Internal Ask Kyakya is not configured yet. No accounting action was taken.", JSON.stringify({ aiServiceStatus: "not_configured" })]
+          [req.admin.id, reviewItemId, businessId, "Internal Ask Kyakya is not configured yet. No accounting action was taken.", JSON.stringify({ aiServiceStatus: "not_configured" })]
         );
-        await writeAdminAudit(client, req, "internal_ask_kyakya.message", "internal_kyakya_chat", adminMessage.rows[0].id, { afterValue: { adminMessage: adminMessage.rows[0], assistantMessage: assistantMessage.rows[0] }, businessId: req.body.businessId || req.body.business_id || null });
+        await writeAdminAudit(client, req, "internal_ask_kyakya.message", "internal_kyakya_chat", adminMessage.rows[0].id, { afterValue: { adminMessage: adminMessage.rows[0], assistantMessage: assistantMessage.rows[0] }, businessId, reason });
         return { adminMessage: adminMessage.rows[0], assistantMessage: assistantMessage.rows[0] };
       });
-      res.status(201).json({ ...created, aiServiceStatus: "not_configured" });
+      res.status(201).json(objectResponse(req, { ...created, aiServiceStatus: "not_configured" }));
     } catch (error) {
       sendError(res, error, "failed to run internal Ask Kyakya");
     }
@@ -2514,7 +2528,7 @@ function uploadsHandler(db) {
       const result = await db.query("SELECT * FROM uploads WHERE business_id = $1 ORDER BY created_at DESC LIMIT 200", [idParam(req.params.businessId, "businessId")]);
       res.json({ items: result.rows });
     } catch (error) {
-      if (isMissingTable(error)) return res.json({ status: "not_configured", items: [] });
+      if (isMissingTable(error)) return res.json(notConfiguredResponse(req, "Upload parser storage is not configured yet."));
       sendError(res, error, "failed to read uploads");
     }
   };
@@ -2527,7 +2541,7 @@ function uploadDetailHandler(db) {
       if (!result.rows[0]) throw httpError(404, "upload not found");
       res.json(result.rows[0]);
     } catch (error) {
-      if (isMissingTable(error)) return res.json({ id: req.params.uploadId, status: "not_configured" });
+      if (isMissingTable(error)) return res.json(notConfiguredResponse(req, "Upload parser storage is not configured yet."));
       sendError(res, error, "failed to read upload");
     }
   };
@@ -2649,7 +2663,46 @@ function transactionSummary(row) {
 }
 
 function statementImpact(rows) {
-  return rows.map((row) => ({ account: row.account_name, statement: ["asset", "liability", "equity"].includes(row.account_type) ? "balance_sheet" : "profit_loss", debit: Number(row.debit || 0), credit: Number(row.credit || 0) }));
+  return rows.map((row) => ({
+    account: row.account_name,
+    statement: ["asset", "liability", "equity"].includes(row.account_type) ? "balance_sheet" : "profit_loss",
+    debit: Number(row.debit || 0),
+    debitCents: toCents(row.debit || 0),
+    credit: Number(row.credit || 0),
+    creditCents: toCents(row.credit || 0),
+  }));
+}
+
+function ledgerEntryPayload(row = {}) {
+  return {
+    ...row,
+    id: row.id == null ? row.id : String(row.id),
+    transactionId: row.transaction_id == null ? null : String(row.transaction_id),
+    accountId: row.account_id == null ? null : String(row.account_id),
+    accountName: row.account_name || row.account || null,
+    accountType: row.account_type || null,
+    debit: Number(row.debit || 0),
+    debitCents: toCents(row.debit || 0),
+    credit: Number(row.credit || 0),
+    creditCents: toCents(row.credit || 0),
+    currency: row.currency || "USD",
+    memo: row.memo || row.description || null,
+    reconciled: row.reconciled ?? null,
+  };
+}
+
+function journalPayload(row = {}) {
+  const amount = Number(row.amount || 0);
+  return {
+    ...row,
+    id: row.id == null ? row.id : String(row.id),
+    businessId: row.business_id == null ? null : String(row.business_id),
+    amount,
+    amountCents: toCents(amount),
+    currency: row.currency || "USD",
+    memo: row.description || row.raw_message || null,
+    date: row.created_at || row.date || null,
+  };
 }
 
 module.exports = { createApp };

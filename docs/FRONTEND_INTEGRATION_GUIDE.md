@@ -169,6 +169,9 @@ Suggested mapping:
 - `404` -> `NOT_FOUND`
 - `400` -> `BAD_REQUEST`
 - `500+` -> `SERVER_ERROR`
+- `REASON_REQUIRED` -> show the reason field requirement.
+- `UNBALANCED` -> show balanced debit/credit requirement.
+- `FORBIDDEN_ROLE` -> show that this action needs higher accounting approval.
 
 Use `error.message` as the user-facing message only in internal admin contexts. For polished UI, map common `error.code` values to friendlier text.
 
@@ -213,6 +216,21 @@ Frontend behavior:
 - Display reasons in audit/intervention history.
 - Do not display reasons as normal success content.
 
+Accounting Ops state changes must send `reason`. Internal Ask Kyakya is the exception: the backend accepts the current Admin Hub payload `{ question, contextReviewId }` and records an internal audit reason if one is not provided.
+
+## Money Fields
+
+Backend financial endpoints are canonical in integer cents. Keep legacy display shims for now, but prefer these fields when present:
+
+- Transactions: `amountCents`, `currency`
+- Ledger lines: `debitCents`, `creditCents`, `currency`
+- Journal lines: `amountCents`, `debitCents`, `creditCents`, `currency`
+- Trial balance: `debitBalanceCents`, `creditBalanceCents`, `netBalanceCents`, `totalDebitsCents`, `totalCreditsCents`, `normalBalanceOk`
+- Reports: line `amountCents`, `accounts`, `formula`, `ledgerEntryIds`, `sourceTransactionIds`, `reconciled`
+- Ratios: `value` as nullable number/string plus `numeratorCents` and `denominatorCents`
+
+Do not run dollars-to-cents conversions on fields already ending in `Cents`.
+
 ## not_configured
 
 Some integrations intentionally return `not_configured` because external AI, SMS, queue workers, or upload parser services are not wired yet.
@@ -221,8 +239,12 @@ Examples:
 
 ```json
 {
-  "status": "not_configured",
-  "items": []
+  "data": {
+    "status": "not_configured",
+    "message": "Upload parser is not configured.",
+    "docs": "docs/API_CONTRACT.md"
+  },
+  "meta": { "requestId": "...", "generatedAt": "..." }
 }
 ```
 

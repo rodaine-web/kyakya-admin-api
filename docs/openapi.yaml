@@ -321,23 +321,48 @@ paths:
                         confidence_band: { type: string }
                         count: { type: integer }
                         average_confidence: { type: number }
-  /admin/internal-ask-kyakya:
+  /admin/accounting-ops/interventions:
     post:
-      tags: [Internal Ask Kyakya]
-      summary: Store an internal Ask Kyakya admin message
-      description: "Requires `ai_supervision:chat`. External AI is not configured yet; response includes `aiServiceStatus: not_configured`."
+      tags: [Accounting Ops]
+      summary: Log an Accounting Ops intervention
+      description: "Requires `accounting_reviews:resolve`. Body requires `reason`, `reviewItemId`, and `interventionType` or `type`."
       requestBody:
         required: true
         content:
           application/json:
             schema:
               type: object
-              required: [reason, message]
+              required: [reason, reviewItemId]
+              properties:
+                reason: { type: string }
+                reviewItemId: { type: integer }
+                interventionType: { type: string }
+                type: { type: string }
+                humanDecision: { type: object, additionalProperties: true }
+      responses:
+        "201":
+          description: Created intervention with data/meta envelope.
+        "400":
+          $ref: "#/components/responses/Error"
+  /admin/internal-ask-kyakya:
+    post:
+      tags: [Internal Ask Kyakya]
+      summary: Store an internal Ask Kyakya admin message
+      description: "Requires `ai_supervision:chat`. Accepts `question` as an alias for `message`; external AI is not configured yet, so response includes `aiServiceStatus: not_configured`."
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: []
               properties:
                 reason: { type: string }
                 message: { type: string }
+                question: { type: string }
                 businessId: { type: integer, nullable: true }
                 reviewItemId: { type: integer, nullable: true }
+                contextReviewId: { type: integer, nullable: true }
                 context: { type: object, additionalProperties: true }
       responses:
         "201":
@@ -469,10 +494,17 @@ components:
         churnedBusinesses: { type: integer }
         suspendedBusinesses: { type: integer }
         mrr: { type: number }
+        mrrCents: { type: integer }
+        currency: { type: string }
+        bookkeptValueUsdCents: { type: integer }
         totalTransactionVolume: { type: number }
+        totalTransactionVolumeCents: { type: integer }
+        transactionsRecordedCount: { type: integer }
+        openReviews: { type: integer }
         totalTransactionsProcessed: { type: integer }
         openReviewItems: { type: integer }
         failedUploads: { type: integer }
+        dataIssues: { type: integer }
         businessesWithDataQualityIssues: { type: integer }
         businessesOverPlanLimits: { type: integer }
         accountingAlerts:
@@ -488,6 +520,9 @@ components:
           type: array
           items: { type: object, additionalProperties: true }
         systemHealth:
+          type: object
+          additionalProperties: true
+        systemStatus:
           type: object
           additionalProperties: true
     PaginatedBusinesses:
@@ -532,6 +567,12 @@ components:
       type: object
       properties:
         businessId: { type: string }
+        business: { type: object, additionalProperties: true }
+        subscription: { type: object, additionalProperties: true }
+        usage: { type: object, additionalProperties: true }
+        recentActivity:
+          type: array
+          items: { type: object, additionalProperties: true }
         transactionCount: { type: integer }
         reviewCount: { type: integer }
         openReviewCount: { type: integer }

@@ -18,8 +18,11 @@ VITE_ADMIN_API_BASE_URL=http://localhost:4000/admin
 - List endpoints include `data` and `pagination` while preserving legacy `items`.
 - Errors are structured as `{ error: { code, message, details }, meta }`.
 - Money fields for Lovable rollups are exposed in cents.
+- Accounting financial endpoints now expose canonical integer cents for transactions, ledger entries, journals, trial balance, reports, ratios, and business overview rollups.
 - `kyakya_pro` and `kyakya_pro_plus` remain unlimited with null limits.
 - Accounting Ops queries filter `routing_target = back_office`.
+- Accounting Ops write routes require reasons, write audit/intervention records, reject unbalanced posts with `UNBALANCED`, and gate high-risk posting to accounting lead/super admin roles.
+- `/admin/internal-ask-kyakya` accepts the Admin Hub payload `{ question, contextReviewId }` and returns an enveloped `aiServiceStatus: not_configured` result.
 - Summary series endpoint is pre-aggregated.
 - Request IDs continue through `x-request-id` and response `meta`.
 
@@ -52,7 +55,7 @@ VITE_ADMIN_API_BASE_URL=http://localhost:4000/admin
 - Signed URL upload provider
 - Stripe webhook ingestion
 
-These return explicit `not_configured` status where applicable and never fake successful external work.
+These return explicit `not_configured` status where applicable, with `data`/`meta.requestId`, and never fake successful external work.
 
 ## Migration Required
 
@@ -77,6 +80,7 @@ Migration `003_lovable_contract_alignment.sql` adds:
 - Chart of accounts CRUD is not implemented; read endpoint exists.
 - Upload signed URL endpoint is a placeholder.
 - AI routing service is deterministic/stubbed and returns `aiProviderStatus: not_configured`.
+- P1/V2: frontend can remove legacy dollars-to-cents shims after it fully trusts the canonical `*Cents` fields.
 
 ## Validation
 
@@ -85,10 +89,15 @@ Run:
 ```bash
 npm run check
 npm test
+npm run test:calculations
+npm run smoke
+npm run test:all
 ```
 
 Current expected status:
 
 - Syntax checks pass.
 - Unit tests pass.
+- Calculation tests pass.
+- Smoke/integration tests pass when the runner can connect to local Postgres.
 - Schema check passes after migrations are applied.

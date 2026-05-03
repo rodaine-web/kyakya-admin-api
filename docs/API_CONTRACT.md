@@ -38,7 +38,10 @@ The Admin API connects to the existing Kyakya Postgres database. It does not dup
 
 Common error cases:
 
-- `400`: invalid path parameter, invalid enum, invalid number, missing `reason`, missing required body field, or unbalanced journal entry.
+- `400`: invalid path parameter, invalid enum, invalid number, missing required body field, or unbalanced journal entry.
+- `REASON_REQUIRED`: state-changing admin mutation did not include a non-empty reason.
+- `UNBALANCED`: journal/posting lines do not balance.
+- `FORBIDDEN_ROLE`: admin role is not allowed to perform a high-risk posting action.
 - `401`: missing or invalid admin token.
 - `403`: customer token, inactive admin account, missing role permission, or high-risk accounting action without approval.
 - `404`: requested admin/business/accounting resource was not found.
@@ -220,17 +223,26 @@ Response shape:
   "churnedBusinesses": 0,
   "suspendedBusinesses": 0,
   "mrr": 0,
+  "mrrCents": 0,
+  "currency": "USD",
+  "bookkeptValueUsdCents": 0,
   "totalTransactionVolume": 0,
+  "totalTransactionVolumeCents": 0,
+  "transactionsRecordedCount": 0,
   "totalTransactionsProcessed": 0,
+  "openReviews": 0,
   "openReviewItems": 0,
   "failedUploads": 0,
+  "dataIssues": 0,
   "businessesWithDataQualityIssues": 0,
   "businessesOverPlanLimits": 0,
   "accountingAlerts": [],
   "recentBusinesses": [],
   "recentReviewItems": [],
   "recentAdminActions": [],
-  "systemHealth": { "api": "ok", "database": "ok" }
+  "systemStatus": { "api": "ok", "database": "ok" },
+  "systemHealth": { "api": "ok", "database": "ok" },
+  "meta": { "requestId": "...", "generatedAt": "..." }
 }
 ```
 
@@ -315,7 +327,31 @@ Some arrays may be empty if the corresponding source table is not configured yet
 
 Permission: `businesses:view`
 
-Response includes `transactionCount`, `openReviewCount`, `mrrCents`, `currency`, `dataHealthScore`, `ledgerStatus`, `bookkeptValueCents`, `bookkeptValueUsdCents`, `failedUploadCount`, `dataQualityIssueCount`, `planKey`, and `planDisplayName`.
+Response is wrapped in `data`/`meta` and also preserves root compatibility fields. The canonical `data` shape includes:
+
+```json
+{
+  "data": {
+    "business": {},
+    "subscription": {},
+    "usage": {},
+    "recentActivity": [],
+    "transactionCount": 0,
+    "reviewCount": 0,
+    "openReviewCount": 0,
+    "mrrCents": 0,
+    "currency": "USD",
+    "dataHealthScore": 100,
+    "ledgerStatus": "balanced",
+    "lastActiveAt": null,
+    "bookkeptValueCents": 0,
+    "bookkeptValueUsdCents": 0,
+    "failedUploadCount": 0,
+    "dataQualityIssueCount": 0
+  },
+  "meta": { "requestId": "...", "generatedAt": "..." }
+}
+```
 
 ### Frontend Alias Routes
 
@@ -517,7 +553,12 @@ Query params:
 - `page`
 - `limit`
 
-Response: paginated ledger entries with account metadata.
+Response: paginated ledger entries with account metadata. Money fields include legacy decimal values plus canonical integer cents:
+
+- `debitCents`
+- `creditCents`
+- `amountCents` where applicable
+- `currency`
 
 ### GET `/admin/businesses/:businessId/accounts`
 
@@ -535,7 +576,7 @@ Response:
 
 Permission: `journal_entries:view`
 
-Response: recent journal entries.
+Response: recent journal entries. Journal and line payloads include canonical `amountCents`, `debitCents`, `creditCents`, and `currency` fields where applicable.
 
 ### POST `/admin/businesses/:businessId/journal-entries`
 
@@ -616,11 +657,15 @@ Response:
 {
   "accounts": [],
   "totalDebits": 0,
+  "totalDebitsCents": 0,
   "totalCredits": 0,
+  "totalCreditsCents": 0,
   "isBalanced": true,
   "warnings": []
 }
 ```
+
+Each account row includes `debitBalanceCents`, `creditBalanceCents`, `netBalanceCents`, and `normalBalanceOk` when the normal balance can be evaluated.
 
 ### GET `/admin/businesses/:businessId/reports/profit-loss`
 
@@ -637,6 +682,8 @@ Permission: `reports:view`
 ### GET `/admin/businesses/:businessId/reports/ratios`
 
 Permission: `reports:view`
+
+Reports return `data`/`meta` and preserve compatibility root fields. Report lines include canonical `amountCents`, `accounts`, `formula`, `ledgerEntryIds`, `sourceTransactionIds`, and `reconciled` where available. Ratios avoid `NaN`/`Infinity`; unavailable ratios return `null`/`N/A`, and ratio payloads include `numeratorCents` and `denominatorCents`.
 
 ### GET `/admin/businesses/:businessId/ratios`
 
@@ -703,6 +750,8 @@ Permission: `accounting_reviews:view`
 Query params: `businessId`, `confidenceBand`, `status`, `assignedToMe`, `page`, `limit`.
 
 Response: paginated `accounting_review_items`.
+
+Review lists are server-filtered to `routingTarget = "back_office"` for Accounting Ops queues. Customer-routed follow-up items are excluded unless their routing target has returned to back-office attention.
 
 ### GET `/admin/accounting-ops/reviews/:reviewId`
 
@@ -822,6 +871,8 @@ Response:
 
 The system never claims posting succeeded unless journal/ledger records were created.
 
+Posting rejects unbalanced entries with `UNBALANCED`. High-risk reviews are blocked with `FORBIDDEN_ROLE` unless the admin has lead/super-admin approval permission.
+
 ### POST `/admin/accounting-ops/reviews/:reviewId/interventions`
 
 Permission: `accounting_reviews:resolve`
@@ -837,6 +888,12 @@ Body:
 ```
 
 Response: created intervention.
+
+### POST `/admin/accounting-ops/interventions`
+
+Permission: `accounting_reviews:resolve`
+
+Global alias used by Admin Hub. Body requires `reason`, `reviewItemId`, `interventionType` or `type`, and optional `humanDecision`.
 
 ### Queue Shortcuts
 
@@ -934,13 +991,14 @@ Body:
 
 ```json
 {
-  "reason": "Need accounting guidance",
   "message": "How should this review be treated?",
   "businessId": 1,
   "reviewItemId": 1,
   "context": {}
 }
 ```
+
+`question` is accepted as an alias for `message`, and `contextReviewId` is accepted as an alias for `reviewItemId`. Unlike posting/review mutations, this route does not require a user-entered reason; the backend records an internal audit reason when none is provided.
 
 Response:
 

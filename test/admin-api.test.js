@@ -269,6 +269,7 @@ test("Accounting Ops resolving requires reason and bookkeeper can resolve simple
   const app = createApp({ db });
   const missingReason = await request(app, "POST", "/admin/accounting-ops/reviews/1/resolve", { token: token("bookkeeper"), body: {} });
   assert.equal(missingReason.status, 400);
+  assert.equal(missingReason.body.error.code, "REASON_REQUIRED");
 
   const response = await request(app, "POST", "/admin/accounting-ops/reviews/1/resolve", { token: token("bookkeeper"), body: { reason: "simple suggestion accepted" } });
   assert.equal(response.status, 200);
@@ -310,6 +311,7 @@ test("Accounting Ops posting unbalanced entry fails", async () => {
   const app = createApp({ db });
   const response = await request(app, "POST", "/admin/accounting-ops/reviews/1/post", { token: token("accounting_lead"), body: { reason: "post balanced only" } });
   assert.equal(response.status, 400);
+  assert.equal(response.body.error.code, "UNBALANCED");
   assert.match(errorMessage(response.body), /debits must equal credits/);
 });
 
@@ -341,6 +343,11 @@ test("Accounting Ops manual intervention can be logged", async () => {
   const response = await request(app, "POST", "/admin/accounting-ops/reviews/1/interventions", { token: token("bookkeeper"), body: { reason: "changed treatment", interventionType: "changed_accounting_treatment", humanDecision: { category: "supplies" } } });
   assert.equal(response.status, 201);
   assert.equal(response.body.intervention_type, "changed_accounting_treatment");
+  assert.equal(response.body.meta.requestId, response.headers["x-request-id"]);
+
+  const global = await request(app, "POST", "/admin/accounting-ops/interventions", { token: token("bookkeeper"), body: { reason: "global route", reviewItemId: 1, type: "changed_accounting_treatment", humanDecision: { category: "supplies" } } });
+  assert.equal(global.status, 201);
+  assert.equal(global.body.data.intervention_type, "changed_accounting_treatment");
 });
 
 test("Accounting Ops customer clarification request can be drafted", async () => {
@@ -362,6 +369,7 @@ test("Accounting Ops customer clarification request can be drafted", async () =>
 test("Internal Ask Kyakya stores admin and assistant messages", async () => {
   const db = mockDb((sql, params) => {
     if (sql.includes("INSERT INTO internal_kyakya_chats") && params[3] === "How should I treat this?") return { rows: [{ id: 1, message_role: "admin", message: params[3] }] };
+    if (sql.includes("INSERT INTO internal_kyakya_chats") && params[3] === "Frontend question payload") return { rows: [{ id: 3, review_item_id: params[1], message_role: "admin", message: params[3] }] };
     if (sql.includes("INSERT INTO internal_kyakya_chats")) return { rows: [{ id: 2, message_role: "assistant", message: params[3] }] };
     return { rows: [] };
   });
@@ -374,6 +382,11 @@ test("Internal Ask Kyakya stores admin and assistant messages", async () => {
   assert.equal(response.body.aiServiceStatus, "not_configured");
   assert.equal(response.body.adminMessage.message_role, "admin");
   assert.equal(response.body.assistantMessage.message_role, "assistant");
+
+  const frontendPayload = await request(app, "POST", "/admin/internal-ask-kyakya", { token: token("bookkeeper"), body: { question: "Frontend question payload", contextReviewId: 12 } });
+  assert.equal(frontendPayload.status, 201);
+  assert.equal(frontendPayload.body.adminMessage.review_item_id, 12);
+  assert.equal(frontendPayload.body.aiServiceStatus, "not_configured");
 });
 
 test("Internal Ask Kyakya rate limit returns request id", async () => {
@@ -761,7 +774,48 @@ test("trial balance detects imbalance", async () => {
   const response = await request(app, "GET", "/admin/businesses/1/trial-balance", { token: token("accounting_lead") });
   assert.equal(response.status, 200);
   assert.equal(response.body.isBalanced, false);
+  assert.equal(response.body.accounts[0].debitBalanceCents, 10000);
+  assert.equal(response.body.accounts[0].normalBalanceOk, true);
+  assert.equal(response.body.totalDebitsCents, 10000);
+  assert.equal(response.body.meta.requestId, response.headers["x-request-id"]);
   assert.ok(response.body.warnings.length);
+});
+
+test("financial endpoints return canonical cents fields and meta", async () => {
+  const db = mockDb((sql) => {
+    if (sql.includes("FROM transactions") && sql.includes("COUNT(*) OVER()")) {
+      return { rows: [{ id: 5, business_id: 1, amount: "123.45", intent: "expense", description: "Supplies", source: "manual", needs_followup: false, ledger_status: "posted", total_count: 1 }] };
+    }
+    if (sql.includes("FROM ledger_entries") && sql.includes("COUNT(*) OVER()")) {
+      return { rows: [{ id: 8, transaction_id: 5, account_id: 3, account: "Supplies", account_type: "expense", debit: "123.45", credit: "0", memo: "Supplies", total_count: 1 }] };
+    }
+    if (sql.includes("SELECT transactions.*") && sql.includes("EXISTS")) {
+      return { rows: [{ id: 5, business_id: 1, amount: "0", description: "Admin journal", created_at: "2026-05-01" }] };
+    }
+    if (sql.includes("FROM chart_of_accounts")) {
+      return { rows: [{ account_id: 1, type: "income", name: "Service Revenue", debits: "0", credits: "1000" }] };
+    }
+    return { rows: [] };
+  });
+  const app = createApp({ db });
+
+  const transactions = await request(app, "GET", "/admin/businesses/1/transactions", { token: token("accounting_lead") });
+  assert.equal(transactions.status, 200);
+  assert.equal(transactions.body.data[0].amountCents, 12345);
+  assert.equal(transactions.body.meta.requestId, transactions.headers["x-request-id"]);
+
+  const ledger = await request(app, "GET", "/admin/businesses/1/ledger", { token: token("accounting_lead") });
+  assert.equal(ledger.status, 200);
+  assert.equal(ledger.body.data[0].debitCents, 12345);
+
+  const journals = await request(app, "GET", "/admin/businesses/1/journals", { token: token("accounting_lead") });
+  assert.equal(journals.status, 200);
+  assert.equal(journals.body.data[0].amountCents, 0);
+
+  const report = await request(app, "GET", "/admin/businesses/1/reports/profit-loss", { token: token("accounting_lead") });
+  assert.equal(report.status, 200);
+  assert.equal(report.body.data.lines[0].amountCents, 100000);
+  assert.equal(report.body.data.revenueCents, 100000);
 });
 
 test("period year window maps to calendar-year dates", () => {

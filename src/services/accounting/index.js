@@ -1,3 +1,5 @@
+const { toCents } = require("../../utils/money");
+
 function dateWindow(query = {}, offset = 0) {
   const params = [];
   const period = String(query.period || query.range || "").toLowerCase();
@@ -80,8 +82,12 @@ async function getTrialBalance(db, businessId, query = {}) {
       normalBalance,
       statementMapping: mapStatement(row.account_type),
       debitBalance: debit,
+      debitBalanceCents: toCents(debit),
       creditBalance: credit,
+      creditBalanceCents: toCents(credit),
       netBalance: normalBalance === "debit" ? net : -net,
+      netBalanceCents: toCents(normalBalance === "debit" ? net : -net),
+      normalBalanceOk: (normalBalance === "debit" ? net : -net) >= 0,
     };
   });
   const totalDebits = accounts.reduce((sum, row) => sum + row.debitBalance, 0);
@@ -90,7 +96,9 @@ async function getTrialBalance(db, businessId, query = {}) {
   return {
     accounts,
     totalDebits,
+    totalDebitsCents: toCents(totalDebits),
     totalCredits,
+    totalCreditsCents: toCents(totalCredits),
     isBalanced: Math.abs(totalDebits - totalCredits) < 0.01,
     warnings: Math.abs(totalDebits - totalCredits) < 0.01 ? [] : ["Trial balance debits do not equal credits."],
   };
@@ -118,6 +126,7 @@ function assertBalancedJournal(lines) {
   if (Math.abs(debitTotal - creditTotal) > 0.01) {
     const error = new Error("debits must equal credits");
     error.statusCode = 400;
+    error.publicCode = "UNBALANCED";
     throw error;
   }
 }
