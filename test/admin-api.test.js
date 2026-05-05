@@ -74,6 +74,21 @@ function errorMessage(body) {
   return typeof body.error === "string" ? body.error : body.error?.message;
 }
 
+function assertNoUnsafeJson(value) {
+  if (typeof value === "number") {
+    assert.ok(Number.isFinite(value), "JSON number should be finite");
+    return;
+  }
+  if (typeof value === "string") {
+    assert.ok(!/\b(?:NaN|Infinity|undefined)\b/.test(value), `unsafe display token: ${value}`);
+    return;
+  }
+  if (!value || typeof value !== "object") return;
+  for (const nested of Array.isArray(value) ? value : Object.values(value)) {
+    assertNoUnsafeJson(nested);
+  }
+}
+
 function mockDb(handler = () => ({ rows: [] }), options = {}) {
   const calls = [];
   function adminRow(id) {
@@ -405,6 +420,116 @@ test("Internal Ask Kyakya rate limit returns request id", async () => {
   assert.equal(response.body.meta.requestId, response.headers["x-request-id"]);
 });
 
+test("admin can list Kyakya chat threads through kyakya-admin-api proxy", async () => {
+  const db = mockDb();
+  const fetchCalls = [];
+  const app = createApp({
+    db,
+    fetchImpl: async (url, options = {}) => {
+      fetchCalls.push({ url: String(url), options });
+      return {
+        ok: true,
+        status: 200,
+        async text() {
+          return JSON.stringify({
+            threads: [{ id: "thread_1", business_id: 12, latest_message: "Hello" }],
+          });
+        },
+      };
+    },
+    kyakyaMvpApiBaseUrl: "http://localhost:3000",
+    kyakyaMvpAdminBearerToken: "internal-service-token",
+  });
+
+  const adminToken = token("bookkeeper");
+  const response = await request(app, "GET", "/admin/kyakya/chat/threads?businessId=12", {
+    token: adminToken,
+  });
+
+  assert.equal(response.status, 200);
+  assert.equal(response.body.items[0].id, "thread_1");
+  assert.equal(response.body.data[0].business_id, 12);
+  assert.match(fetchCalls[0].url, /\/admin\/chat\/threads\?businessId=12/);
+  assert.equal(fetchCalls[0].options.headers.Authorization, "Bearer internal-service-token");
+  assert.notEqual(fetchCalls[0].options.headers.Authorization, `Bearer ${adminToken}`);
+});
+
+test("admin can inspect a Kyakya decision through kyakya-admin-api proxy", async () => {
+  const db = mockDb();
+  const app = createApp({
+    db,
+    fetchImpl: async () => ({
+      ok: true,
+      status: 200,
+      async text() {
+        return JSON.stringify({
+          decision: { id: "decision_7", route: "send_to_review", confidence: 0.42 },
+        });
+      },
+    }),
+    kyakyaMvpApiBaseUrl: "http://localhost:3000",
+    kyakyaMvpAdminBearerToken: "internal-service-token",
+  });
+
+  const response = await request(app, "GET", "/admin/kyakya/chat/decisions/decision_7", {
+    token: token("bookkeeper"),
+  });
+
+  assert.equal(response.status, 200);
+  assert.equal(response.body.decision.id, "decision_7");
+  assert.equal(response.body.data.route, "send_to_review");
+});
+
+test("unauthorized admin cannot read Kyakya visibility proxy routes", async () => {
+  const db = mockDb();
+  let called = false;
+  const app = createApp({
+    db,
+    fetchImpl: async () => {
+      called = true;
+      return {
+        ok: true,
+        status: 200,
+        async text() {
+          return JSON.stringify({ threads: [] });
+        },
+      };
+    },
+    kyakyaMvpApiBaseUrl: "http://localhost:3000",
+    kyakyaMvpAdminBearerToken: "internal-service-token",
+  });
+
+  const response = await request(app, "GET", "/admin/kyakya/chat/threads", {
+    token: token("billing_admin"),
+  });
+
+  assert.equal(response.status, 403);
+  assert.equal(errorMessage(response.body), "admin permission not permitted");
+  assert.equal(called, false);
+});
+
+test("missing KYAKYA_MVP_API_BASE_URL returns not_configured for Kyakya visibility proxy", async () => {
+  const db = mockDb();
+  const app = createApp({
+    db,
+    fetchImpl: async () => {
+      throw new Error("fetch should not be called");
+    },
+    kyakyaMvpApiBaseUrl: "",
+    kyakyaMvpAdminBearerToken: "internal-service-token",
+  });
+
+  const response = await request(app, "GET", "/admin/kyakya/chat/threads", {
+    token: token("bookkeeper"),
+  });
+
+  assert.equal(response.status, 502);
+  assert.equal(response.body.data.status, "not_configured");
+  assert.equal(response.body.data.message, "KYAKYA_MVP_API_BASE_URL is not configured");
+  assert.ok(response.headers["x-request-id"]);
+  assert.equal(response.body.meta.requestId, response.headers["x-request-id"]);
+});
+
 test("not_configured responses include request id", async () => {
   const db = mockDb();
   const app = createApp({ db });
@@ -518,10 +643,10 @@ test("login auth failures include x-request-id and structured error", async () =
 
 test("dashboard summary returns valid shape", async () => {
   const db = mockDb((sql) => {
-    if (sql.includes("FROM businesses")) return { rows: [{ total: 2, new_this_month: 1, suspended: 0, churned: 0 }] };
-    if (sql.includes("FROM subscriptions")) return { rows: [{ paid: 1, free: 1, pilot: 0 }] };
+    if (sql.includes("FROM businesses;")) return { rows: [{ total: 2, total_including_demo: 3, customer: 1, pilot: 1, demo: 1, excluded_demo: 1, new_this_month: 1, suspended: 0, churned: 0 }] };
+    if (sql.includes("FROM subscriptions")) return { rows: [{ paid: 1, free: 1, mrr_cents: 7900 }] };
     if (sql.includes("needs_followup = true")) return { rows: [{ count: 3 }] };
-    if (sql.includes("FROM transactions WHERE deleted_at IS NULL")) return { rows: [{ count: 10, volume: "2500" }] };
+    if (sql.includes("SUM(ABS(transactions.amount))")) return { rows: [{ count: 10, volume: "2500" }] };
     return { rows: [] };
   });
   const app = createApp({ db });
@@ -548,12 +673,12 @@ test("summary series returns frontend chart data", async () => {
 
 test("dashboard summary includes recent businesses and review items", async () => {
   const db = mockDb((sql) => {
-    if (sql.includes("COUNT(*)::int AS total")) return { rows: [{ total: 1, new_this_month: 1, suspended: 0, churned: 0 }] };
-    if (sql.includes("FROM subscriptions")) return { rows: [{ paid: 1, free: 0, pilot: 0 }] };
-    if (sql.includes("COUNT(*)::int AS count, COALESCE(SUM(amount)")) return { rows: [{ count: 10, volume: "5000" }] };
-    if (sql.includes("COUNT(*)::int AS count FROM transactions")) return { rows: [{ count: 2 }] };
-    if (sql.includes("SELECT * FROM businesses")) return { rows: [{ id: 1, name: "Marc Nail Salon" }] };
-    if (sql.includes("SELECT * FROM transactions WHERE deleted_at IS NULL AND needs_followup = true")) return { rows: [{ id: 2, description: "Needs review" }] };
+    if (sql.includes("FROM businesses;")) return { rows: [{ total: 1, total_including_demo: 2, customer: 1, pilot: 0, demo: 1, excluded_demo: 1, new_this_month: 1, suspended: 0, churned: 0 }] };
+    if (sql.includes("FROM subscriptions")) return { rows: [{ paid: 1, free: 0, mrr_cents: 7900 }] };
+    if (sql.includes("SUM(ABS(transactions.amount))")) return { rows: [{ count: 10, volume: "5000" }] };
+    if (sql.includes("transactions.needs_followup = true") && sql.includes("COUNT(*)::int AS count")) return { rows: [{ count: 2 }] };
+    if (sql.includes("SELECT * FROM businesses WHERE NOT")) return { rows: [{ id: 1, name: "Marc Nail Salon" }] };
+    if (sql.includes("SELECT transactions.*")) return { rows: [{ id: 2, description: "Needs review" }] };
     if (sql.includes("FROM uploads")) return { rows: [{ count: 0 }] };
     return { rows: [] };
   });
@@ -578,6 +703,51 @@ test("business list supports pagination and search", async () => {
   assert.equal(response.body.total, 20);
   assert.equal(response.body.items[0].name, "Marc Nail Salon");
   assert.equal(response.body.pagination.totalPages, 2);
+});
+
+test("business list supports account segment filters and demo fields", async () => {
+  const db = mockDb((sql, params) => {
+    assert.match(sql, /account_segment/);
+    assert.equal(params[0], "demo");
+    return { rows: [{ id: 9, name: "Demo Salon", derived_account_segment: "demo", derived_excluded_from_metrics: true, demo_scenario_key: "demo_salon", total_count: 1 }] };
+  });
+  const app = createApp({ db });
+  const response = await request(app, "GET", "/admin/businesses?segment=demo", { token: token() });
+  assert.equal(response.status, 200);
+  assert.equal(response.body.data[0].accountSegment, "demo");
+  assert.equal(response.body.data[0].isDemo, true);
+  assert.equal(response.body.data[0].excludedFromMetrics, true);
+});
+
+test("demo accounts endpoint returns demo businesses only", async () => {
+  const db = mockDb((sql) => {
+    assert.match(sql, /WHERE .*account_segment/s);
+    return { rows: [{ id: 9, name: "Demo Salon", business_type: "Nail salon", derived_account_segment: "demo", derived_excluded_from_metrics: true, demo_scenario_key: "demo_salon", last_seeded_at: "2026-05-01T00:00:00.000Z", transaction_count: 25, review_count: 2, total_count: 1 }] };
+  });
+  const app = createApp({ db });
+  const response = await request(app, "GET", "/admin/demo-accounts", { token: token("qa_admin") });
+  assert.equal(response.status, 200);
+  assert.equal(response.body.data[0].accountSegment, "demo");
+  assert.equal(response.body.data[0].transactionCount, 25);
+});
+
+test("account segment mutation requires reason and audits demo exclusion", async () => {
+  const db = mockDb((sql, params) => {
+    if (sql.includes("SELECT * FROM businesses")) return { rows: [{ id: 9, name: "Demo Salon", account_segment: "customer" }] };
+    if (sql.includes("UPDATE businesses")) {
+      assert.equal(params[1], "demo");
+      assert.equal(params[2], true);
+      return { rows: [{ id: 9, name: "Demo Salon", account_segment: "demo", excluded_from_metrics: true }] };
+    }
+    return { rows: [] };
+  });
+  const app = createApp({ db });
+  const missingReason = await request(app, "PATCH", "/admin/businesses/9/account-segment", { token: token("super_admin"), body: { accountSegment: "demo" } });
+  assert.equal(missingReason.status, 400);
+  const response = await request(app, "PATCH", "/admin/businesses/9/account-segment", { token: token("super_admin"), body: { accountSegment: "demo", reason: "internal QA seed account" } });
+  assert.equal(response.status, 200);
+  assert.equal(response.body.data.accountSegment, "demo");
+  assert.ok(db.calls.some((call) => call.tx && call.sql.includes("INSERT INTO admin_audit_logs")));
 });
 
 test("business overview returns cents and status contract", async () => {
@@ -816,6 +986,32 @@ test("financial endpoints return canonical cents fields and meta", async () => {
   assert.equal(report.status, 200);
   assert.equal(report.body.data.lines[0].amountCents, 100000);
   assert.equal(report.body.data.revenueCents, 100000);
+});
+
+test("financial JSON never exposes NaN or Infinity and ratios explain N/A", async () => {
+  const db = mockDb((sql) => {
+    if (sql.includes("FROM businesses")) return { rows: [{ id: 1, name: "Test Business", default_currency: "USD" }] };
+    if (sql.includes("FROM subscriptions")) return { rows: [{ business_id: 1, plan: "free", status: "active", billing_cycle: "monthly" }] };
+    if (sql.includes("FROM transactions") && sql.includes("COUNT(*)::int AS count")) return { rows: [{ count: 0, value: 0, last_active_at: null }] };
+    if (sql.includes("FROM transactions") && sql.includes("needs_followup")) return { rows: [{ count: 0 }] };
+    if (sql.includes("FROM chart_of_accounts")) return { rows: [] };
+    return { rows: [] };
+  });
+  const app = createApp({ db });
+  const endpoints = [
+    "/admin/summary",
+    "/admin/businesses/1/overview",
+    "/admin/businesses/1/trial-balance",
+    "/admin/businesses/1/reports?statement=P%26L",
+    "/admin/businesses/1/ratios",
+  ];
+  for (const endpoint of endpoints) {
+    const response = await request(app, "GET", endpoint, { token: token("super_admin") });
+    assert.equal(response.status, 200, endpoint);
+    assertNoUnsafeJson(response.body);
+  }
+  const ratios = await request(app, "GET", "/admin/businesses/1/ratios", { token: token("super_admin") });
+  assert.ok(ratios.body.data.ratios.every((ratio) => ratio.value === null && ratio.displayValue === "N/A" && ratio.whyNa));
 });
 
 test("period year window maps to calendar-year dates", () => {

@@ -22,6 +22,8 @@ const PLAN_LIMITS = {
 };
 const PLAN_KEYS = Object.keys(PLAN_LIMITS);
 const SUBSCRIPTION_STATUSES = ["active", "inactive", "trialing", "past_due", "canceled", "suspended"];
+const ACCOUNT_SEGMENTS = ["customer", "pilot", "demo"];
+const DEMO_SEGMENT_ADMIN_ROLES = ["super_admin", "founder_admin", "engineering_admin"];
 const BILLING_CYCLES = ["monthly", "annual", "yearly"];
 const REVIEW_STATUSES = ["needs_review", "reviewed"];
 const LEDGER_STATUSES = ["posted", "missing_ledger"];
@@ -29,7 +31,143 @@ const DEBIT_CREDIT = ["debit", "credit"];
 const IDEMPOTENCY_CACHE = new Map();
 const INTERNAL_ASK_RATE_LIMIT = new Map();
 
-function createApp({ db = defaultDb } = {}) {
+function requireAnyPermission(...permissions) {
+  return (req, res, next) => {
+    if (!req.admin) {
+      return res.status(401).json({
+        error: { code: "UNAUTHORIZED", message: "admin auth required", details: {} },
+        meta: { requestId: req.requestId },
+      });
+    }
+    if (!permissions.some((permission) => hasPermission(req.admin.role, permission))) {
+      return res.status(403).json({
+        error: { code: "FORBIDDEN", message: "admin permission not permitted", details: {} },
+        meta: { requestId: req.requestId },
+      });
+    }
+    return next();
+  };
+}
+
+function withQuery(url, query = {}) {
+  for (const [key, value] of Object.entries(query || {})) {
+    if (value == null || value === "") continue;
+    if (Array.isArray(value)) {
+      for (const item of value) {
+        if (item != null && item !== "") url.searchParams.append(key, String(item));
+      }
+      continue;
+    }
+    url.searchParams.set(key, String(value));
+  }
+  return url;
+}
+
+function findArray(payload, keys = []) {
+  for (const key of keys) {
+    if (Array.isArray(payload?.[key])) {
+      return payload[key];
+    }
+  }
+  return [];
+}
+
+function normalizeProxyListResponse(req, payload, keys = []) {
+  const items = findArray(payload, ["items", "data", ...keys]);
+  return {
+    ...(payload && typeof payload === "object" ? payload : {}),
+    items,
+    data: items,
+    meta: meta(req),
+  };
+}
+
+function normalizeProxyObjectResponse(req, payload, key) {
+  const data = payload?.[key] || payload?.data || null;
+  return {
+    ...(payload && typeof payload === "object" ? payload : {}),
+    [key]: data,
+    data,
+    meta: meta(req),
+  };
+}
+
+function normalizeProxyMessagesResponse(req, payload) {
+  const items = findArray(payload, ["messages", "items", "data"]);
+  return {
+    ...(payload && typeof payload === "object" ? payload : {}),
+    thread: payload?.thread || null,
+    messages: items,
+    items,
+    data: items,
+    meta: meta(req),
+  };
+}
+
+async function fetchKyakyaVisibility({
+  requestId,
+  fetchImpl,
+  baseUrl,
+  bearerToken,
+  path,
+  query,
+}) {
+  if (!baseUrl) {
+    const response = new Error("KYAKYA_MVP_API_BASE_URL is not configured");
+    response.statusCode = 502;
+    response.publicCode = "NOT_CONFIGURED";
+    response.notConfigured = true;
+    throw response;
+  }
+
+  if (!bearerToken) {
+    const response = new Error("KYAKYA_MVP_ADMIN_BEARER_TOKEN is not configured");
+    response.statusCode = 502;
+    response.publicCode = "NOT_CONFIGURED";
+    response.notConfigured = true;
+    throw response;
+  }
+
+  const target = withQuery(new URL(path, baseUrl), query);
+  const upstream = await fetchImpl(target, {
+    method: "GET",
+    headers: {
+      Accept: "application/json",
+      Authorization: `Bearer ${bearerToken}`,
+      "x-request-id": requestId,
+    },
+  });
+
+  const raw = await upstream.text();
+  let payload = null;
+  try {
+    payload = raw ? JSON.parse(raw) : null;
+  } catch {
+    payload = raw;
+  }
+
+  if (!upstream.ok) {
+    const error = new Error(
+      typeof payload?.message === "string"
+        ? payload.message
+        : typeof payload?.error?.message === "string"
+          ? payload.error.message
+          : `kyakya-mvp visibility request failed with ${upstream.status}`
+    );
+    error.statusCode = upstream.status === 404 ? 404 : 502;
+    error.publicCode = upstream.status === 404 ? "NOT_FOUND" : "UPSTREAM_ERROR";
+    throw error;
+  }
+
+  return payload && typeof payload === "object" ? payload : {};
+}
+
+function createApp({
+  db = defaultDb,
+  fetchImpl = global.fetch,
+  kyakyaMvpApiBaseUrl = config.kyakyaMvpApiBaseUrl,
+  kyakyaMvpAdminBearerToken = config.kyakyaMvpAdminBearerToken,
+} = {}) {
   const app = express();
   app.locals.db = db;
   app.use(cors({ origin: config.corsOrigin, credentials: true }));
@@ -43,6 +181,12 @@ function createApp({ db = defaultDb } = {}) {
   app.get("/health", async (_req, res) => {
     res.json({ status: "ok", app: "kyakya-admin-api", environment: config.nodeEnv });
   });
+
+  const kyakyaVisibilityProxy = {
+    baseUrl: kyakyaMvpApiBaseUrl,
+    bearerToken: kyakyaMvpAdminBearerToken,
+    fetchImpl,
+  };
 
   const admin = express.Router();
 
@@ -89,26 +233,63 @@ function createApp({ db = defaultDb } = {}) {
   admin.get("/summary", requirePermission("dashboard:view"), async (req, res) => {
     try {
       const [businesses, subscriptions, transactions, reviews, audit, recentBusinesses, recentReviews, failedUploads, dataIssues] = await Promise.all([
-        db.query(`
-          SELECT
-            COUNT(*)::int AS total,
-            COUNT(*) FILTER (WHERE created_at >= DATE_TRUNC('month', NOW()))::int AS new_this_month,
-            COUNT(*) FILTER (WHERE COALESCE(stage, '') = 'suspended')::int AS suspended,
-            COUNT(*) FILTER (WHERE COALESCE(stage, '') = 'churned')::int AS churned
-          FROM businesses;
-        `),
-        db.query(`
-          SELECT
-            COUNT(*) FILTER (WHERE plan <> 'free' AND status = 'active')::int AS paid,
-            COUNT(*) FILTER (WHERE plan = 'free')::int AS free,
-            COUNT(*) FILTER (WHERE status = 'trialing')::int AS pilot
-          FROM subscriptions;
-        `),
-        db.query("SELECT COUNT(*)::int AS count, COALESCE(SUM(ABS(amount)), 0)::numeric AS volume FROM transactions WHERE deleted_at IS NULL;"),
-        db.query("SELECT COUNT(*)::int AS count FROM transactions WHERE deleted_at IS NULL AND needs_followup = true;"),
+	        db.query(`
+	          SELECT
+	            COUNT(*) FILTER (WHERE NOT ${metricsExcludedSql("businesses")})::int AS total,
+	            COUNT(*)::int AS total_including_demo,
+	            COUNT(*) FILTER (WHERE ${accountSegmentSql("businesses")} = 'customer')::int AS customer,
+	            COUNT(*) FILTER (WHERE ${accountSegmentSql("businesses")} = 'pilot')::int AS pilot,
+	            COUNT(*) FILTER (WHERE ${accountSegmentSql("businesses")} = 'demo')::int AS demo,
+	            COUNT(*) FILTER (WHERE ${accountSegmentSql("businesses")} = 'demo' AND ${metricsExcludedSql("businesses")})::int AS excluded_demo,
+	            COUNT(*) FILTER (WHERE NOT ${metricsExcludedSql("businesses")} AND created_at >= DATE_TRUNC('month', NOW()))::int AS new_this_month,
+	            COUNT(*) FILTER (WHERE NOT ${metricsExcludedSql("businesses")} AND COALESCE(stage, '') = 'suspended')::int AS suspended,
+	            COUNT(*) FILTER (WHERE NOT ${metricsExcludedSql("businesses")} AND COALESCE(stage, '') = 'churned')::int AS churned
+	          FROM businesses;
+	        `),
+	        db.query(`
+	          SELECT
+	            COUNT(*) FILTER (WHERE NOT ${metricsExcludedSql("businesses")} AND subscriptions.plan <> 'free' AND subscriptions.status = 'active')::int AS paid,
+	            COUNT(*) FILTER (WHERE NOT ${metricsExcludedSql("businesses")} AND subscriptions.plan = 'free')::int AS free,
+	            COALESCE(SUM(CASE
+	              WHEN NOT ${metricsExcludedSql("businesses")} AND subscriptions.status = 'active' THEN
+	                CASE subscriptions.plan
+	                  WHEN 'kyakya_plus' THEN 7900
+	                  WHEN 'kyakya_pro' THEN 19900
+	                  WHEN 'kyakya_pro_plus' THEN 39900
+	                  ELSE 0
+	                END
+	              ELSE 0
+	            END), 0)::bigint AS mrr_cents
+	          FROM subscriptions
+	          JOIN businesses ON businesses.id = subscriptions.business_id;
+	        `),
+	        db.query(`
+	          SELECT COUNT(*)::int AS count, COALESCE(SUM(ABS(transactions.amount)), 0)::numeric AS volume
+	          FROM transactions
+	          JOIN businesses ON businesses.id = transactions.business_id
+	          WHERE transactions.deleted_at IS NULL
+	            AND NOT ${metricsExcludedSql("businesses")};
+	        `),
+	        db.query(`
+	          SELECT COUNT(*)::int AS count
+	          FROM transactions
+	          JOIN businesses ON businesses.id = transactions.business_id
+	          WHERE transactions.deleted_at IS NULL
+	            AND transactions.needs_followup = true
+	            AND NOT ${metricsExcludedSql("businesses")};
+	        `),
         db.query("SELECT * FROM admin_audit_logs ORDER BY created_at DESC LIMIT 10;").catch(() => ({ rows: [] })),
-        db.query("SELECT * FROM businesses ORDER BY created_at DESC LIMIT 10;").catch(() => ({ rows: [] })),
-        db.query("SELECT * FROM transactions WHERE deleted_at IS NULL AND needs_followup = true ORDER BY created_at DESC LIMIT 10;").catch(() => ({ rows: [] })),
+	        db.query(`SELECT * FROM businesses WHERE NOT ${metricsExcludedSql("businesses")} ORDER BY created_at DESC LIMIT 10;`).catch(() => ({ rows: [] })),
+	        db.query(`
+	          SELECT transactions.*
+	          FROM transactions
+	          JOIN businesses ON businesses.id = transactions.business_id
+	          WHERE transactions.deleted_at IS NULL
+	            AND transactions.needs_followup = true
+	            AND NOT ${metricsExcludedSql("businesses")}
+	          ORDER BY transactions.created_at DESC
+	          LIMIT 10;
+	        `).catch(() => ({ rows: [] })),
         db.query("SELECT COUNT(*)::int AS count FROM uploads WHERE status IN ('failed', 'error')").catch((error) => isMissingTable(error) ? { rows: [{ count: 0 }] } : Promise.reject(error)),
         db.query("SELECT COUNT(*)::int AS count FROM data_quality_issues WHERE status = 'open'").catch(() => ({ rows: [{ count: 0 }] })),
       ]);
@@ -118,11 +299,16 @@ function createApp({ db = defaultDb } = {}) {
         newBusinessesThisMonth: Number(businesses.rows[0]?.new_this_month || 0),
         paidBusinesses: Number(subscriptions.rows[0]?.paid || 0),
         freeBusinesses: Number(subscriptions.rows[0]?.free || 0),
-        pilotBusinesses: Number(subscriptions.rows[0]?.pilot || 0),
-        churnedBusinesses: Number(businesses.rows[0]?.churned || 0),
-        suspendedBusinesses: Number(businesses.rows[0]?.suspended || 0),
-        mrr: 0,
-        mrrCents: 0,
+	        pilotBusinesses: Number(businesses.rows[0]?.pilot || 0),
+	        customerBusinesses: Number(businesses.rows[0]?.customer || 0),
+	        demoBusinesses: Number(businesses.rows[0]?.demo || 0),
+	        excludedDemoBusinesses: Number(businesses.rows[0]?.excluded_demo || 0),
+	        totalBusinessesIncludingDemo: Number(businesses.rows[0]?.total_including_demo || 0),
+	        metricsExcludeDemo: true,
+	        churnedBusinesses: Number(businesses.rows[0]?.churned || 0),
+	        suspendedBusinesses: Number(businesses.rows[0]?.suspended || 0),
+	        mrr: Number(subscriptions.rows[0]?.mrr_cents || 0),
+	        mrrCents: Number(subscriptions.rows[0]?.mrr_cents || 0),
         currency: "USD",
         bookkeptValueUsdCents: toCents(transactions.rows[0]?.volume || 0),
         transactionsRecordedCount: Number(transactions.rows[0]?.count || 0),
@@ -167,11 +353,21 @@ function createApp({ db = defaultDb } = {}) {
         params.push(enumValue(req.query.subscriptionStatus, SUBSCRIPTION_STATUSES, "subscriptionStatus"));
         filters.push(`subscriptions.status = $${params.length}`);
       }
-      if (req.query.status) {
-        params.push(String(req.query.status));
-        filters.push(`businesses.stage = $${params.length}`);
-      }
-      const where = filters.length ? `WHERE ${filters.join(" AND ")}` : "";
+	      if (req.query.status) {
+	        params.push(String(req.query.status));
+	        filters.push(`businesses.stage = $${params.length}`);
+	      }
+	      if (req.query.segment) {
+	        params.push(enumValue(req.query.segment, ACCOUNT_SEGMENTS, "segment"));
+	        filters.push(`${accountSegmentSql("businesses")} = $${params.length}`);
+	      }
+	      if (req.query.includeDemo === "false") {
+	        filters.push(`${accountSegmentSql("businesses")} <> 'demo'`);
+	      }
+	      if (req.query.includeExcluded === "false") {
+	        filters.push(`NOT ${metricsExcludedSql("businesses")}`);
+	      }
+	      const where = filters.length ? `WHERE ${filters.join(" AND ")}` : "";
       const orderBy = sortClause(req.query, {
         created_at: "businesses.created_at",
         name: "businesses.name",
@@ -181,8 +377,10 @@ function createApp({ db = defaultDb } = {}) {
       const result = await db.query(
         `
         SELECT
-          businesses.*,
-          users.email AS owner_email,
+	          businesses.*,
+	          ${accountSegmentSql("businesses")} AS derived_account_segment,
+	          ${metricsExcludedSql("businesses")} AS derived_excluded_from_metrics,
+	          users.email AS owner_email,
           subscriptions.plan,
           subscriptions.status AS subscription_status,
           COUNT(*) OVER()::int AS total_count
@@ -229,7 +427,7 @@ function createApp({ db = defaultDb } = {}) {
       });
       const detail = {
         ...business,
-        business: profile.rows[0] || null,
+	        business: profile.rows[0] ? normalizeBusinessRow(profile.rows[0]) : null,
         businessId: profile.rows[0]?.id || businessId,
         currency: profile.rows[0]?.currency || "USD",
         ownerUser: users.rows[0] || null,
@@ -252,7 +450,7 @@ function createApp({ db = defaultDb } = {}) {
     }
   });
 
-  admin.patch("/businesses/:businessId", requirePermission("businesses:manage"), async (req, res) => {
+	  admin.patch("/businesses/:businessId", requirePermission("businesses:manage"), async (req, res) => {
     try {
       requireReason(req);
       const businessId = idParam(req.params.businessId, "businessId");
@@ -282,9 +480,52 @@ function createApp({ db = defaultDb } = {}) {
     } catch (error) {
       sendError(res, error, "failed to update business profile");
     }
-  });
+	  });
 
-  admin.get("/businesses/:businessId/overview", requirePermission("businesses:view"), businessOverviewHandler(db));
+	  admin.patch("/businesses/:businessId/account-segment", requirePermission("businesses:manage"), async (req, res) => {
+	    try {
+	      const reason = requireReason(req);
+	      if (!DEMO_SEGMENT_ADMIN_ROLES.includes(req.admin.role)) {
+	        throw httpError(403, "You do not have permission to change demo account segmentation.", "FORBIDDEN_ROLE");
+	      }
+	      const businessId = idParam(req.params.businessId, "businessId");
+	      const accountSegment = enumValue(req.body.accountSegment || req.body.account_segment, ACCOUNT_SEGMENTS, "accountSegment");
+	      const excludedFromMetrics = typeof req.body.excludedFromMetrics === "boolean"
+	        ? req.body.excludedFromMetrics
+	        : typeof req.body.excluded_from_metrics === "boolean"
+	          ? req.body.excluded_from_metrics
+	          : accountSegment === "demo";
+	      const demoScenarioKey = req.body.demoScenarioKey ?? req.body.demo_scenario_key ?? null;
+	      const updated = await db.transaction(async (client) => {
+	        const before = await client.query("SELECT * FROM businesses WHERE id = $1", [businessId]);
+	        if (!before.rows[0]) throw httpError(404, "business not found");
+	        const result = await client.query(
+	          `
+	          UPDATE businesses
+	          SET account_segment = $2,
+	              excluded_from_metrics = $3,
+	              demo_scenario_key = CASE WHEN $2 = 'demo' THEN COALESCE($4, demo_scenario_key) ELSE NULL END,
+	              updated_at = NOW()
+	          WHERE id = $1
+	          RETURNING *;
+	          `,
+	          [businessId, accountSegment, excludedFromMetrics, demoScenarioKey]
+	        );
+	        await writeAdminAudit(client, req, "business.account_segment.update", "business", businessId, {
+	          beforeValue: before.rows[0],
+	          afterValue: result.rows[0],
+	          businessId,
+	          reason,
+	        });
+	        return result.rows[0];
+	      });
+	      res.json(objectResponse(req, normalizeBusinessRow(updated)));
+	    } catch (error) {
+	      sendError(res, error, "failed to update business account segment");
+	    }
+	  });
+
+	  admin.get("/businesses/:businessId/overview", requirePermission("businesses:view"), businessOverviewHandler(db));
 
   admin.get("/businesses/:businessId/users", requirePermission("users:view"), async (req, res) => {
     try {
@@ -824,6 +1065,167 @@ function createApp({ db = defaultDb } = {}) {
   admin.post("/accounting-ops/industry-playbooks/suggestions", requirePermission("industry_playbooks:manage"), industryPlaybookSuggestionCreateHandler(db));
   admin.get("/accounting-ops/data-quality", requirePermission("data_quality:view"), accountingOpsDataQualityHandler(db));
   admin.post("/internal-ask-kyakya", requirePermission("ai_supervision:chat"), internalAskKyakyaHandler(db));
+  admin.get(
+    "/kyakya/chat/threads",
+    requireAnyPermission("ai_reasoning:view", "ai_supervision:view"),
+    async (req, res) => {
+      try {
+        const payload = await fetchKyakyaVisibility({
+          ...kyakyaVisibilityProxy,
+          requestId: req.requestId,
+          path: "/admin/chat/threads",
+          query: req.query,
+        });
+        res.json(normalizeProxyListResponse(req, payload, ["threads"]));
+      } catch (error) {
+        if (error.notConfigured) {
+          return res.status(502).json(notConfiguredResponse(req, error.message));
+        }
+        sendError(res, error, "failed to read Kyakya chat threads");
+      }
+    }
+  );
+  admin.get(
+    "/kyakya/chat/threads/:threadId",
+    requireAnyPermission("ai_reasoning:view", "ai_supervision:view"),
+    async (req, res) => {
+      try {
+        const payload = await fetchKyakyaVisibility({
+          ...kyakyaVisibilityProxy,
+          requestId: req.requestId,
+          path: `/admin/chat/threads/${encodeURIComponent(req.params.threadId)}`,
+        });
+        res.json(normalizeProxyObjectResponse(req, payload, "thread"));
+      } catch (error) {
+        if (error.notConfigured) {
+          return res.status(502).json(notConfiguredResponse(req, error.message));
+        }
+        sendError(res, error, "failed to read Kyakya chat thread");
+      }
+    }
+  );
+  admin.get(
+    "/kyakya/chat/threads/:threadId/messages",
+    requireAnyPermission("ai_reasoning:view", "ai_supervision:view"),
+    async (req, res) => {
+      try {
+        const payload = await fetchKyakyaVisibility({
+          ...kyakyaVisibilityProxy,
+          requestId: req.requestId,
+          path: `/admin/chat/threads/${encodeURIComponent(req.params.threadId)}/messages`,
+        });
+        res.json(normalizeProxyMessagesResponse(req, payload));
+      } catch (error) {
+        if (error.notConfigured) {
+          return res.status(502).json(notConfiguredResponse(req, error.message));
+        }
+        sendError(res, error, "failed to read Kyakya chat thread messages");
+      }
+    }
+  );
+  admin.get(
+    "/kyakya/chat/decisions",
+    requireAnyPermission("ai_reasoning:view", "ai_supervision:view"),
+    async (req, res) => {
+      try {
+        const payload = await fetchKyakyaVisibility({
+          ...kyakyaVisibilityProxy,
+          requestId: req.requestId,
+          path: "/admin/chat/decisions",
+          query: req.query,
+        });
+        res.json(normalizeProxyListResponse(req, payload, ["decisions"]));
+      } catch (error) {
+        if (error.notConfigured) {
+          return res.status(502).json(notConfiguredResponse(req, error.message));
+        }
+        sendError(res, error, "failed to read Kyakya chat decisions");
+      }
+    }
+  );
+  admin.get(
+    "/kyakya/chat/decisions/:decisionId",
+    requireAnyPermission("ai_reasoning:view", "ai_supervision:view"),
+    async (req, res) => {
+      try {
+        const payload = await fetchKyakyaVisibility({
+          ...kyakyaVisibilityProxy,
+          requestId: req.requestId,
+          path: `/admin/chat/decisions/${encodeURIComponent(req.params.decisionId)}`,
+        });
+        res.json(normalizeProxyObjectResponse(req, payload, "decision"));
+      } catch (error) {
+        if (error.notConfigured) {
+          return res.status(502).json(notConfiguredResponse(req, error.message));
+        }
+        sendError(res, error, "failed to read Kyakya chat decision");
+      }
+    }
+  );
+  admin.get(
+    "/kyakya/learning-patterns",
+    requireAnyPermission("ai_supervision:view", "accounting_reviews:view"),
+    async (req, res) => {
+      try {
+        const payload = await fetchKyakyaVisibility({
+          ...kyakyaVisibilityProxy,
+          requestId: req.requestId,
+          path: "/admin/chat/patterns",
+          query: req.query,
+        });
+        res.json(normalizeProxyListResponse(req, payload, ["patterns"]));
+      } catch (error) {
+        if (error.notConfigured) {
+          return res.status(502).json(notConfiguredResponse(req, error.message));
+        }
+        sendError(res, error, "failed to read Kyakya learning patterns");
+      }
+    }
+  );
+  admin.get(
+    "/kyakya/chat/documents",
+    requireAnyPermission("ai_reasoning:view", "ai_supervision:view"),
+    async (req, res) => {
+      try {
+        const payload = await fetchKyakyaVisibility({
+          ...kyakyaVisibilityProxy,
+          requestId: req.requestId,
+          path: "/admin/chat/documents",
+          query: req.query,
+        });
+        res.json(normalizeProxyListResponse(req, payload, ["attachments", "documents"]));
+      } catch (error) {
+        if (error.notConfigured) {
+          return res.status(502).json(notConfiguredResponse(req, error.message));
+        }
+        sendError(res, error, "failed to read Kyakya chat documents");
+      }
+    }
+  );
+  admin.get(
+    "/kyakya/chat/documents/:documentId",
+    requireAnyPermission("ai_reasoning:view", "ai_supervision:view"),
+    async (req, res) => {
+      try {
+        const payload = await fetchKyakyaVisibility({
+          ...kyakyaVisibilityProxy,
+          requestId: req.requestId,
+          path: `/admin/chat/documents/${encodeURIComponent(req.params.documentId)}`,
+        });
+        const normalized = payload?.document
+          ? "document"
+          : payload?.attachment
+            ? "attachment"
+            : "data";
+        res.json(normalizeProxyObjectResponse(req, payload, normalized));
+      } catch (error) {
+        if (error.notConfigured) {
+          return res.status(502).json(notConfiguredResponse(req, error.message));
+        }
+        sendError(res, error, "failed to read Kyakya chat document");
+      }
+    }
+  );
   admin.get("/accounting-scenarios", requirePermission("ai_supervision:view"), accountingScenariosListHandler(db));
   admin.get("/accounting-scenarios/evaluation/latest", requirePermission("ai_supervision:view"), accountingScenarioLatestEvaluationHandler(db));
   admin.get("/accounting-scenarios/:scenarioKey", requirePermission("ai_supervision:view"), accountingScenarioDetailHandler(db));
@@ -997,10 +1399,45 @@ function createApp({ db = defaultDb } = {}) {
   admin.get("/subscriptions", requirePermission("subscriptions:view"), subscriptionsHandler(db));
   admin.get("/plans", requirePermission("subscriptions:view"), (_req, res) => res.json({ plans: Object.entries(PLAN_LIMITS).map(([key, limits]) => ({ key, limits })) }));
   admin.get("/usage", requirePermission("usage:view"), usageListHandler(db));
-  admin.get("/demo-accounts", requirePermission("demo:view"), async (_req, res) => res.json({ demoAccountTypes: ["Nail salon", "Food truck", "Coffee shop", "Barber shop", "Beauty salon", "Cleaning company", "Consulting business", "Event planner"], items: [] }));
-  admin.post("/demo-accounts/:businessId/reset", requirePermission("demo:manage"), demoAction(db, "demo.reset"));
-  admin.post("/demo-accounts/:businessId/seed", requirePermission("demo:manage"), demoAction(db, "demo.seed"));
-  admin.post("/demo-accounts/:businessId/validate", requirePermission("demo:manage"), demoAction(db, "demo.validate"));
+	  admin.get("/demo-accounts", requirePermission("demo:view"), async (req, res) => {
+	    try {
+	      const { page, limit, offset } = pageParams(req.query);
+	      const result = await db.query(
+	        `
+	        SELECT
+	          businesses.*,
+	          ${accountSegmentSql("businesses")} AS derived_account_segment,
+	          ${metricsExcludedSql("businesses")} AS derived_excluded_from_metrics,
+	          subscriptions.plan,
+	          subscriptions.status AS subscription_status,
+	          users.email AS owner_email,
+	          users.name AS owner_name,
+	          COUNT(DISTINCT transactions.id)::int AS transaction_count,
+	          COUNT(DISTINCT accounting_review_items.id)::int AS review_count,
+	          COUNT(*) OVER()::int AS total_count
+	        FROM businesses
+	        LEFT JOIN users ON users.id = businesses.user_id
+	        LEFT JOIN subscriptions ON subscriptions.business_id = businesses.id
+	        LEFT JOIN transactions ON transactions.business_id = businesses.id AND transactions.deleted_at IS NULL
+	        LEFT JOIN accounting_review_items ON accounting_review_items.business_id = businesses.id
+	        WHERE ${accountSegmentSql("businesses")} = 'demo'
+	        GROUP BY businesses.id, subscriptions.plan, subscriptions.status, users.email, users.name
+	        ORDER BY COALESCE(businesses.last_seeded_at, businesses.updated_at, businesses.created_at) DESC
+	        LIMIT $1
+	        OFFSET $2;
+	        `,
+	        [limit, offset]
+	      );
+	      const items = result.rows.map(stripCount).map(normalizeDemoAccountRow);
+	      res.json(listResponse(req, { page, limit, total: Number(result.rows[0]?.total_count || 0), items }));
+	    } catch (error) {
+	      sendError(res, error, "failed to read demo accounts");
+	    }
+	  });
+	  admin.post("/demo-accounts/:businessId/reset", requirePermission("demo:manage"), demoAction(db, "demo.reset"));
+	  admin.post("/demo-accounts/:businessId/seed", requirePermission("demo:manage"), demoAction(db, "demo.seed"));
+	  admin.post("/demo-accounts/:businessId/validate", requirePermission("demo:manage"), demoAction(db, "demo.validate"));
+	  admin.post("/demo-accounts/:businessId/reseed", requirePermission("demo:manage"), demoReseedHandler(db));
   admin.get("/system-health", requirePermission("system_health:view"), async (req, res) => {
     try {
       await db.query("SELECT 1");
@@ -1104,6 +1541,31 @@ function ROLE_PERMISSIONS_FOR_ADMIN(role) {
   return permissions.includes("*") ? require("./services/permissions").ALL_PERMISSIONS : permissions;
 }
 
+function accountSegmentSql(alias = "businesses") {
+  return `COALESCE(NULLIF(${alias}.account_segment, ''), CASE WHEN LOWER(COALESCE(${alias}.stage, '')) = 'pilot' THEN 'pilot' WHEN LOWER(COALESCE(${alias}.stage, '')) = 'demo' THEN 'demo' ELSE 'customer' END)`;
+}
+
+function metricsExcludedSql(alias = "businesses") {
+  return `COALESCE(${alias}.excluded_from_metrics, ${accountSegmentSql(alias)} = 'demo')`;
+}
+
+function normalizeAccountSegment(row) {
+  const segment = row.derived_account_segment || row.account_segment || row.accountSegment || (String(row.stage || "").toLowerCase() === "pilot" ? "pilot" : String(row.stage || "").toLowerCase() === "demo" ? "demo" : "customer");
+  return ACCOUNT_SEGMENTS.includes(segment) ? segment : "customer";
+}
+
+function addBusinessSegmentFilters(req, params, filters, alias = "businesses") {
+  if (req.query?.segment) {
+    params.push(enumValue(req.query.segment, ACCOUNT_SEGMENTS, "segment"));
+    filters.push(`${accountSegmentSql(alias)} = $${params.length}`);
+    return;
+  }
+  if (req.query?.includeDemo !== "true") {
+    filters.push(`NOT ${metricsExcludedSql(alias)}`);
+    filters.push(`${accountSegmentSql(alias)} <> 'demo'`);
+  }
+}
+
 function normalizeBusinessRow(row) {
   const currency = row.currency || "USD";
   const country = row.address_country || row.country || "US";
@@ -1112,6 +1574,8 @@ function normalizeBusinessRow(row) {
   const subscriptionStatus = row.subscription_status || row.subscriptionStatus || "inactive";
   const createdAt = row.created_at || row.createdAt || null;
   const lastActiveAt = row.last_active_at || row.updated_at || createdAt;
+  const accountSegment = normalizeAccountSegment(row);
+  const excludedFromMetrics = row.derived_excluded_from_metrics ?? row.excluded_from_metrics ?? row.excludedFromMetrics ?? accountSegment === "demo";
   return {
     ...row,
     id: row.id == null ? row.id : String(row.id),
@@ -1132,13 +1596,44 @@ function normalizeBusinessRow(row) {
     dataHealthScore: Number(row.data_health_score || 100),
     openReviews: Number(row.open_reviews || row.openReviews || 0),
     transactionCount: Number(row.transaction_count || row.transactionCount || 0),
-    mrr: Number(row.mrr || row.mrr_cents || 0),
-    isPilot: Boolean(row.is_pilot || plan === "pilot"),
-    isDemo: Boolean(row.is_demo),
-    lastActiveAt,
+	    mrr: Number(row.mrr || row.mrr_cents || 0),
+	    accountSegment,
+	    isPilot: accountSegment === "pilot" || Boolean(row.is_pilot || plan === "pilot"),
+	    isDemo: accountSegment === "demo" || Boolean(row.is_demo),
+	    excludedFromMetrics: Boolean(excludedFromMetrics),
+	    demoScenarioKey: row.demo_scenario_key || row.demoScenarioKey || null,
+	    lastSeededAt: row.last_seeded_at || row.lastSeededAt || null,
+	    metricsNotice: accountSegment === "demo" ? "Demo account excluded from customer metrics." : null,
+	    lastActiveAt,
     createdAt,
     planKey: plan,
     planDisplayName: planDisplayName(plan),
+	  };
+}
+
+function normalizeDemoAccountRow(row) {
+  const business = normalizeBusinessRow(row);
+  return {
+    id: business.id,
+    businessId: business.businessId,
+    name: business.name,
+    industry: business.industry,
+    businessType: row.business_type || row.type || business.industry,
+    accountSegment: "demo",
+    excludedFromMetrics: true,
+    demoScenarioKey: business.demoScenarioKey,
+    seedVersion: business.demoScenarioKey || "unversioned",
+    lastSeededAt: business.lastSeededAt,
+    seededBy: row.seeded_by_admin_id ? `admin_${row.seeded_by_admin_id}` : null,
+    createdAt: business.createdAt,
+    updatedAt: row.updated_at || null,
+    transactionCount: Number(row.transaction_count || 0),
+    reviewCount: Number(row.review_count || 0),
+    dataHealth: business.dataHealth,
+    dataHealthScore: business.dataHealthScore,
+    status: row.last_seeded_at ? "fresh" : "stale",
+    stage: row.stage || null,
+    subscriptionStatus: business.subscriptionStatus,
   };
 }
 
@@ -1203,8 +1698,12 @@ function normalizeAccountingReview(row = {}) {
     suggestedJournalEntry: row.suggested_journal_entry || row.suggestedJournalEntry || {},
     confidenceScore: row.confidence_score == null ? null : Number(row.confidence_score),
     confidenceBand: row.confidence_band || row.confidenceBand || null,
-    routingTarget: row.routing_target || row.routingTarget || "back_office",
-    postingDecision: row.posting_decision || row.postingDecision || "back_office",
+	    routingTarget: row.routing_target || row.routingTarget || "back_office",
+	    businessAccountSegment: row.business_account_segment || row.businessAccountSegment || "customer",
+	    isDemoBusiness: (row.business_account_segment || row.businessAccountSegment) === "demo",
+	    isPilotBusiness: (row.business_account_segment || row.businessAccountSegment) === "pilot",
+	    businessExcludedFromMetrics: Boolean(row.business_excluded_from_metrics || row.businessExcludedFromMetrics),
+	    postingDecision: row.posting_decision || row.postingDecision || "back_office",
     matchedRuleKey: row.matched_rule_key || null,
     matchedPlaybookKey: row.matched_playbook_key || null,
     missingFields: row.missing_fields || [],
@@ -1309,7 +1808,8 @@ function summarySeriesHandler(db) {
           `
           SELECT day::date AS date, COUNT(businesses.id)::int AS value, NULL::numeric AS value_cents
           FROM generate_series(CURRENT_DATE - ($1::int - 1), CURRENT_DATE, INTERVAL '1 day') AS day
-          LEFT JOIN businesses ON businesses.created_at::date <= day::date
+	          LEFT JOIN businesses ON businesses.created_at::date <= day::date
+	            AND NOT ${metricsExcludedSql("businesses")}
           GROUP BY day
           ORDER BY day;
           `,
@@ -1318,9 +1818,11 @@ function summarySeriesHandler(db) {
       } else if (metric === "transactions") {
         rows = await db.query(
           `
-          SELECT day::date AS date, COUNT(transactions.id)::int AS value, NULL::numeric AS value_cents
+	          SELECT day::date AS date, COUNT(transactions.id) FILTER (WHERE businesses.id IS NOT NULL)::int AS value, NULL::numeric AS value_cents
           FROM generate_series(CURRENT_DATE - ($1::int - 1), CURRENT_DATE, INTERVAL '1 day') AS day
-          LEFT JOIN transactions ON transactions.created_at::date = day::date AND transactions.deleted_at IS NULL
+	          LEFT JOIN transactions ON transactions.created_at::date = day::date AND transactions.deleted_at IS NULL
+	          LEFT JOIN businesses ON businesses.id = transactions.business_id
+	            AND NOT ${metricsExcludedSql("businesses")}
           GROUP BY day
           ORDER BY day;
           `,
@@ -1329,9 +1831,13 @@ function summarySeriesHandler(db) {
       } else if (metric === "bookkept_value") {
         rows = await db.query(
           `
-          SELECT day::date AS date, COALESCE(SUM(ABS(transactions.amount)), 0)::numeric AS value, COALESCE(SUM(ABS(transactions.amount)), 0)::numeric AS value_cents
+	          SELECT day::date AS date,
+	            COALESCE(SUM(ABS(transactions.amount)) FILTER (WHERE businesses.id IS NOT NULL), 0)::numeric AS value,
+	            COALESCE(SUM(ABS(transactions.amount)) FILTER (WHERE businesses.id IS NOT NULL), 0)::numeric AS value_cents
           FROM generate_series(CURRENT_DATE - ($1::int - 1), CURRENT_DATE, INTERVAL '1 day') AS day
-          LEFT JOIN transactions ON transactions.created_at::date = day::date AND transactions.deleted_at IS NULL
+	          LEFT JOIN transactions ON transactions.created_at::date = day::date AND transactions.deleted_at IS NULL
+	          LEFT JOIN businesses ON businesses.id = transactions.business_id
+	            AND NOT ${metricsExcludedSql("businesses")}
           GROUP BY day
           ORDER BY day;
           `,
@@ -1340,9 +1846,11 @@ function summarySeriesHandler(db) {
       } else if (metric === "reviews") {
         rows = await db.query(
           `
-          SELECT day::date AS date, COUNT(transactions.id)::int AS value, NULL::numeric AS value_cents
+	          SELECT day::date AS date, COUNT(transactions.id) FILTER (WHERE businesses.id IS NOT NULL)::int AS value, NULL::numeric AS value_cents
           FROM generate_series(CURRENT_DATE - ($1::int - 1), CURRENT_DATE, INTERVAL '1 day') AS day
-          LEFT JOIN transactions ON transactions.created_at::date = day::date AND transactions.needs_followup = true AND transactions.deleted_at IS NULL
+	          LEFT JOIN transactions ON transactions.created_at::date = day::date AND transactions.needs_followup = true AND transactions.deleted_at IS NULL
+	          LEFT JOIN businesses ON businesses.id = transactions.business_id
+	            AND NOT ${metricsExcludedSql("businesses")}
           GROUP BY day
           ORDER BY day;
           `,
@@ -1390,7 +1898,19 @@ function businessOverviewHandler(db) {
     try {
       const businessId = idParam(req.params.businessId, "businessId");
       const [business, tx, reviews, subscription, usage, uploads, quality, trialBalance, recentActivity] = await Promise.all([
-        db.query("SELECT id, name, default_currency AS currency, created_at AS updated_at FROM businesses WHERE id = $1", [businessId]),
+	        db.query(
+	          `
+	          SELECT
+	            *,
+	            default_currency AS currency,
+	            created_at AS updated_at,
+	            ${accountSegmentSql("businesses")} AS derived_account_segment,
+	            ${metricsExcludedSql("businesses")} AS derived_excluded_from_metrics
+	          FROM businesses
+	          WHERE id = $1
+	          `,
+	          [businessId]
+	        ),
         db.query("SELECT COUNT(*)::int AS count, COALESCE(SUM(ABS(amount)), 0)::numeric AS value, MAX(created_at) AS last_active_at FROM transactions WHERE business_id = $1 AND deleted_at IS NULL", [businessId]),
         db.query("SELECT COUNT(*)::int AS count FROM transactions WHERE business_id = $1 AND deleted_at IS NULL AND needs_followup = true", [businessId]),
         getSubscription(db, businessId),
@@ -1403,8 +1923,9 @@ function businessOverviewHandler(db) {
       const currency = business.rows[0]?.currency || "USD";
       const value = Number(tx.rows[0]?.value || 0);
       const usd = convertAmountToUsdCents(value, { currency, fxToUsd: 1 });
-      const overview = {
-        business: business.rows[0] ? normalizeBusinessRow(business.rows[0]) : { id: String(businessId), businessId: String(businessId), currency },
+	      const businessRow = business.rows[0] ? normalizeBusinessRow(business.rows[0]) : { id: String(businessId), businessId: String(businessId), currency };
+	      const overview = {
+	        business: businessRow,
         subscription,
         usage,
         recentActivity: recentActivity.rows.map(transactionSummary),
@@ -1423,9 +1944,16 @@ function businessOverviewHandler(db) {
         fxStatus: usd.fxStatus,
         failedUploadCount: Number(uploads.rows[0]?.count || 0),
         dataQualityIssueCount: Number(quality.rows[0]?.count || 0),
-        planKey: subscription.plan,
-        planDisplayName: planDisplayName(subscription.plan),
-      };
+	        planKey: subscription.plan,
+	        planDisplayName: planDisplayName(subscription.plan),
+	        accountSegment: businessRow.accountSegment,
+	        isDemo: businessRow.isDemo,
+	        isPilot: businessRow.isPilot,
+	        excludedFromMetrics: businessRow.excludedFromMetrics,
+	        demoScenarioKey: businessRow.demoScenarioKey,
+	        lastSeededAt: businessRow.lastSeededAt,
+	        metricsNotice: businessRow.metricsNotice,
+	      };
       res.json(objectResponse(req, overview));
     } catch (error) {
       sendError(res, error, "failed to read business overview");
@@ -1688,6 +2216,14 @@ function accountingOpsSummaryHandler(db) {
   return async (req, res) => {
     try {
       const adminId = req.admin.id;
+      const countParams = [adminId];
+      const countSegmentFilters = [];
+      addBusinessSegmentFilters(req, countParams, countSegmentFilters, "businesses");
+      const countSegmentWhere = countSegmentFilters.length ? `AND ${countSegmentFilters.join(" AND ")}` : "";
+      const segmentParams = [];
+      const segmentFilters = [];
+      addBusinessSegmentFilters(req, segmentParams, segmentFilters, "businesses");
+      const segmentWhere = segmentFilters.length ? `AND ${segmentFilters.join(" AND ")}` : "";
       const [counts, confidence, resolution, reasons, interventions] = await Promise.all([
         db.query(
           `
@@ -1700,25 +2236,50 @@ function accountingOpsSummaryHandler(db) {
             COUNT(*) FILTER (WHERE status = 'posted' AND updated_at >= CURRENT_DATE)::int AS posted_today,
             COUNT(*) FILTER (WHERE status = 'escalated')::int AS escalated_items,
             COUNT(*) FILTER (WHERE status = 'pending_lead_approval')::int AS pending_lead_approval
-          FROM accounting_review_items
-          WHERE routing_target = 'back_office';
-          `,
-          [adminId]
-        ),
-        db.query("SELECT COALESCE(AVG(confidence_score), 0)::numeric AS average FROM accounting_review_items WHERE routing_target = 'back_office';"),
-        db.query("SELECT COALESCE(AVG(EXTRACT(EPOCH FROM (resolved_at - created_at))), 0)::numeric AS seconds FROM accounting_review_items WHERE routing_target = 'back_office' AND resolved_at IS NOT NULL;"),
-        db.query(
-          `
-          SELECT reason, COUNT(*)::int AS count
-          FROM accounting_review_items,
-          LATERAL jsonb_array_elements_text(risk_reasons) AS reason
-          WHERE routing_target = 'back_office'
-          GROUP BY reason
-          ORDER BY count DESC
-          LIMIT 10;
-          `
-        ),
-        db.query("SELECT * FROM bookkeeper_interventions ORDER BY created_at DESC LIMIT 10;"),
+	          FROM accounting_review_items
+	          LEFT JOIN businesses ON businesses.id = accounting_review_items.business_id
+	          WHERE accounting_review_items.routing_target = 'back_office'
+	            ${countSegmentWhere};
+	          `,
+	          countParams
+	        ),
+	        db.query(`
+	          SELECT COALESCE(AVG(confidence_score), 0)::numeric AS average
+	          FROM accounting_review_items
+	          LEFT JOIN businesses ON businesses.id = accounting_review_items.business_id
+	          WHERE accounting_review_items.routing_target = 'back_office'
+	            ${segmentWhere};
+	        `, segmentParams),
+	        db.query(`
+	          SELECT COALESCE(AVG(EXTRACT(EPOCH FROM (resolved_at - accounting_review_items.created_at))), 0)::numeric AS seconds
+	          FROM accounting_review_items
+	          LEFT JOIN businesses ON businesses.id = accounting_review_items.business_id
+	          WHERE accounting_review_items.routing_target = 'back_office'
+	            AND resolved_at IS NOT NULL
+	            ${segmentWhere};
+	        `, segmentParams),
+	        db.query(
+	          `
+	          SELECT reason, COUNT(*)::int AS count
+	          FROM accounting_review_items
+	          LEFT JOIN businesses ON businesses.id = accounting_review_items.business_id,
+	          LATERAL jsonb_array_elements_text(risk_reasons) AS reason
+	          WHERE accounting_review_items.routing_target = 'back_office'
+	            ${segmentWhere}
+	          GROUP BY reason
+	          ORDER BY count DESC
+	          LIMIT 10;
+	          `,
+	          segmentParams
+	        ),
+	        db.query(`
+	          SELECT bookkeeper_interventions.*
+	          FROM bookkeeper_interventions
+	          LEFT JOIN businesses ON businesses.id = bookkeeper_interventions.business_id
+	          WHERE TRUE ${segmentWhere}
+	          ORDER BY bookkeeper_interventions.created_at DESC
+	          LIMIT 10;
+	        `, segmentParams),
       ]);
       const row = counts.rows[0] || {};
       const summary = {
@@ -1747,35 +2308,41 @@ function accountingOpsReviewsHandler(db, defaults = {}) {
   return async (req, res) => {
     try {
       const { page, limit, offset } = pageParams(req.query);
-      const params = ["back_office"];
-      const filters = ["COALESCE(routing_target, 'back_office') = $1"];
+	      const params = ["back_office"];
+	      const filters = ["COALESCE(routing_target, 'back_office') = $1"];
       const businessId = req.query.businessId || defaults.businessId;
       if (businessId) {
         params.push(idParam(businessId, "businessId"));
-        filters.push(`business_id = $${params.length}`);
+	        filters.push(`accounting_review_items.business_id = $${params.length}`);
       }
       const confidenceBand = req.query.confidenceBand || defaults.confidenceBand;
       if (confidenceBand) {
         params.push(enumValue(confidenceBand, ["high", "medium", "low"], "confidenceBand"));
-        filters.push(`confidence_band = $${params.length}`);
+	        filters.push(`accounting_review_items.confidence_band = $${params.length}`);
       }
       const statuses = req.query.status ? [req.query.status] : defaults.statuses;
       if (statuses?.length) {
         const validated = statuses.map((status) => enumValue(status, accountingOps.REVIEW_STATUSES, "status"));
         params.push(validated);
-        filters.push(`status = ANY($${params.length}::text[])`);
+	        filters.push(`accounting_review_items.status = ANY($${params.length}::text[])`);
       }
       if (req.query.assignedToMe === "true") {
         params.push(req.admin.id);
-        filters.push(`assigned_admin_id = $${params.length}`);
-      }
-      const where = filters.length ? `WHERE ${filters.join(" AND ")}` : "";
-      const result = await db.query(
-        `
-        SELECT *, COUNT(*) OVER()::int AS total_count
-        FROM accounting_review_items
-        ${where}
-        ORDER BY priority DESC, created_at DESC
+	        filters.push(`accounting_review_items.assigned_admin_id = $${params.length}`);
+	      }
+	      addBusinessSegmentFilters(req, params, filters, "businesses");
+	      const where = filters.length ? `WHERE ${filters.join(" AND ")}` : "";
+	      const result = await db.query(
+	        `
+	        SELECT
+	          accounting_review_items.*,
+	          ${accountSegmentSql("businesses")} AS business_account_segment,
+	          ${metricsExcludedSql("businesses")} AS business_excluded_from_metrics,
+	          COUNT(*) OVER()::int AS total_count
+	        FROM accounting_review_items
+	        LEFT JOIN businesses ON businesses.id = accounting_review_items.business_id
+	        ${where}
+	        ORDER BY accounting_review_items.priority DESC, accounting_review_items.created_at DESC
         LIMIT $${params.length + 1}
         OFFSET $${params.length + 2};
         `,
@@ -1794,7 +2361,16 @@ function accountingOpsReviewDetailHandler(db) {
     try {
       const reviewId = idParam(req.params.reviewId, "reviewId");
       const [review, interventions, clarifications] = await Promise.all([
-        db.query("SELECT * FROM accounting_review_items WHERE id = $1 AND COALESCE(routing_target, 'back_office') = 'back_office'", [reviewId]),
+	        db.query(`
+	          SELECT
+	            accounting_review_items.*,
+	            ${accountSegmentSql("businesses")} AS business_account_segment,
+	            ${metricsExcludedSql("businesses")} AS business_excluded_from_metrics
+	          FROM accounting_review_items
+	          LEFT JOIN businesses ON businesses.id = accounting_review_items.business_id
+	          WHERE accounting_review_items.id = $1
+	            AND COALESCE(accounting_review_items.routing_target, 'back_office') = 'back_office'
+	        `, [reviewId]),
         db.query("SELECT * FROM bookkeeper_interventions WHERE review_item_id = $1 ORDER BY created_at DESC", [reviewId]),
         db.query("SELECT * FROM customer_clarification_requests WHERE review_item_id = $1 ORDER BY created_at DESC", [reviewId]),
       ]);
@@ -1964,19 +2540,25 @@ function accountingOpsInterventionsHandler(db) {
   return async (req, res) => {
     try {
       const { page, limit, offset } = pageParams(req.query);
-      const params = [];
-      const filters = [];
-      if (req.query.businessId) {
-        params.push(idParam(req.query.businessId, "businessId"));
-        filters.push(`business_id = $${params.length}`);
-      }
-      const where = filters.length ? `WHERE ${filters.join(" AND ")}` : "";
-      const result = await db.query(
-        `
-        SELECT *, COUNT(*) OVER()::int AS total_count
-        FROM bookkeeper_interventions
-        ${where}
-        ORDER BY created_at DESC
+	      const params = [];
+	      const filters = [];
+	      if (req.query.businessId) {
+	        params.push(idParam(req.query.businessId, "businessId"));
+	        filters.push(`bookkeeper_interventions.business_id = $${params.length}`);
+	      }
+	      addBusinessSegmentFilters(req, params, filters, "businesses");
+	      const where = filters.length ? `WHERE ${filters.join(" AND ")}` : "";
+	      const result = await db.query(
+	        `
+	        SELECT
+	          bookkeeper_interventions.*,
+	          ${accountSegmentSql("businesses")} AS business_account_segment,
+	          ${metricsExcludedSql("businesses")} AS business_excluded_from_metrics,
+	          COUNT(*) OVER()::int AS total_count
+	        FROM bookkeeper_interventions
+	        LEFT JOIN businesses ON businesses.id = bookkeeper_interventions.business_id
+	        ${where}
+	        ORDER BY bookkeeper_interventions.created_at DESC
         LIMIT $${params.length + 1}
         OFFSET $${params.length + 2};
         `,
@@ -1991,18 +2573,25 @@ function accountingOpsInterventionsHandler(db) {
 }
 
 function accountingOpsConfidenceMonitorHandler(db) {
-  return async (_req, res) => {
+  return async (req, res) => {
     try {
+      const params = [];
+      const filters = [];
+      addBusinessSegmentFilters(req, params, filters, "businesses");
+      const where = filters.length ? `WHERE ${filters.join(" AND ")}` : "";
       const result = await db.query(
         `
         SELECT
-          confidence_band,
+          accounting_review_items.confidence_band,
           COUNT(*)::int AS count,
-          COALESCE(AVG(confidence_score), 0)::numeric AS average_confidence
+          COALESCE(AVG(accounting_review_items.confidence_score), 0)::numeric AS average_confidence
         FROM accounting_review_items
-        GROUP BY confidence_band
-        ORDER BY confidence_band;
-        `
+        LEFT JOIN businesses ON businesses.id = accounting_review_items.business_id
+        ${where}
+        GROUP BY accounting_review_items.confidence_band
+        ORDER BY accounting_review_items.confidence_band;
+        `,
+        params
       );
       res.json(objectResponse(req, { items: result.rows, confidence: result.rows }));
     } catch (error) {
@@ -2556,6 +3145,20 @@ function demoAction(db, action) {
       res.json({ status: "queued", action, businessId });
     } catch (error) {
       sendError(res, error, `failed to run ${action}`);
+    }
+  };
+}
+
+function demoReseedHandler(db) {
+  return async (req, res) => {
+    try {
+      const businessId = idParam(req.params.businessId, "businessId");
+      await db.transaction(async (client) => {
+        await writeAdminAudit(client, req, "demo.reseed.not_configured", "business", businessId, { businessId });
+      }).catch((error) => isMissingTable(error) ? null : Promise.reject(error));
+      res.json(notConfiguredResponse(req, "Demo reseed job is not configured yet."));
+    } catch (error) {
+      sendError(res, error, "failed to queue demo reseed");
     }
   };
 }

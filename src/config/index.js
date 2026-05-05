@@ -26,6 +26,8 @@ const config = {
   databaseUrl: required("DATABASE_URL"),
   adminJwtSecret: adminSecret(),
   corsOrigin: corsOrigin(),
+  kyakyaMvpAdminBearerToken: process.env.KYAKYA_MVP_ADMIN_BEARER_TOKEN || "",
+  kyakyaMvpApiBaseUrl: process.env.KYAKYA_MVP_API_BASE_URL || "",
   nodeEnv: process.env.NODE_ENV || "development",
   port: Number(process.env.PORT || 4000),
 };

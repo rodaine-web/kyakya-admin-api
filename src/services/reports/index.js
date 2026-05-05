@@ -225,19 +225,23 @@ async function lineDrilldown(db, businessId, query = {}) {
 }
 
 function ratio(key, label, formula, numerator, denominator, format = "multiple") {
-  const value = Number(denominator) ? Number(numerator) / Number(denominator) : null;
+  const num = Number(numerator);
+  const den = Number(denominator);
+  const value = Number.isFinite(num) && Number.isFinite(den) && den !== 0 ? num / den : null;
+  const whyNa = value == null ? "Denominator is zero, missing, or not applicable for this period." : null;
   return {
     key,
     label,
     formula,
     numerator,
-    numeratorCents: toCents(numerator),
+    numeratorCents: Number.isFinite(num) ? toCents(num) : null,
     denominator,
-    denominatorCents: toCents(denominator),
+    denominatorCents: Number.isFinite(den) ? toCents(den) : null,
     value,
     displayValue: value == null ? "N/A" : format === "percent" ? `${(value * 100).toFixed(1)}%` : `${value.toFixed(2)}x`,
     status: value == null ? "unknown" : "ok",
-    reasonIfNa: value == null ? "Denominator is zero or unavailable." : null,
+    reasonIfNa: whyNa,
+    whyNa,
   };
 }
 
