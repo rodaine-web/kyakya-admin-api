@@ -19,7 +19,7 @@ function corsOrigin() {
   if (process.env.NODE_ENV === "production" && !value) {
     throw new Error("CORS_ORIGIN is required in production");
   }
-  return value || "http://localhost:5173";
+  return value || "http://localhost:5173,http://localhost:8080,http://localhost:3000";
 }
 
 const config = {

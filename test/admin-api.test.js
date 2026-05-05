@@ -480,6 +480,91 @@ test("admin can inspect a Kyakya decision through kyakya-admin-api proxy", async
   assert.equal(response.body.data.route, "send_to_review");
 });
 
+test("admin can read product dashboard summary through kyakya-admin-api", async () => {
+  const db = mockDb();
+  const fetchCalls = [];
+  const app = createApp({
+    db,
+    fetchImpl: async (url, options = {}) => {
+      fetchCalls.push({ url: String(url), options });
+      return {
+        ok: true,
+        status: 200,
+        async text() {
+          return JSON.stringify({
+            metrics: {
+              revenue: 125000,
+              cash: 42000,
+              pendingReviewCount: 8,
+            },
+          });
+        },
+      };
+    },
+    kyakyaMvpApiBaseUrl: "http://localhost:3000",
+    kyakyaMvpAdminBearerToken: "internal-service-token",
+  });
+
+  const response = await request(app, "GET", "/admin/businesses/12/product/dashboard-summary", {
+    token: token("bookkeeper"),
+  });
+
+  assert.equal(response.status, 200);
+  assert.equal(response.body.data.metrics.revenue, 125000);
+  assert.equal(fetchCalls[0].options.headers["x-business-id"], "12");
+  assert.match(fetchCalls[0].url, /\/dashboard\/summary$/);
+});
+
+test("admin can read product review queue through kyakya-admin-api", async () => {
+  const db = mockDb();
+  const app = createApp({
+    db,
+    fetchImpl: async () => ({
+      ok: true,
+      status: 200,
+      async text() {
+        return JSON.stringify({
+          importedTransactions: [
+            { id: 97, description: "ComEd automatic payment", amount: "-643.56" },
+          ],
+        });
+      },
+    }),
+    kyakyaMvpApiBaseUrl: "http://localhost:3000",
+    kyakyaMvpAdminBearerToken: "internal-service-token",
+  });
+
+  const response = await request(app, "GET", "/admin/businesses/12/product/review-queue", {
+    token: token("bookkeeper"),
+  });
+
+  assert.equal(response.status, 200);
+  assert.equal(response.body.data.importedTransactions[0].id, 97);
+});
+
+test("upstream product proxy failures normalize to clear admin api errors", async () => {
+  const db = mockDb();
+  const app = createApp({
+    db,
+    fetchImpl: async () => ({
+      ok: false,
+      status: 500,
+      async text() {
+        return JSON.stringify({ message: "upstream exploded" });
+      },
+    }),
+    kyakyaMvpApiBaseUrl: "http://localhost:3000",
+    kyakyaMvpAdminBearerToken: "internal-service-token",
+  });
+
+  const response = await request(app, "GET", "/admin/businesses/12/product/reports/profit-loss", {
+    token: token("bookkeeper"),
+  });
+
+  assert.equal(response.status, 502);
+  assert.equal(errorMessage(response.body), "failed to read product report");
+});
+
 test("unauthorized admin cannot read Kyakya visibility proxy routes", async () => {
   const db = mockDb();
   let called = false;

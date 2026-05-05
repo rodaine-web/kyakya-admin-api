@@ -49,6 +49,26 @@ function requireAnyPermission(...permissions) {
   };
 }
 
+function parseCorsOrigins(value) {
+  return String(value || "")
+    .split(",")
+    .map((item) => item.trim())
+    .filter(Boolean);
+}
+
+function matchesWildcardOrigin(origin, pattern) {
+  if (!pattern.includes("*")) return origin === pattern;
+  const escaped = pattern
+    .replace(/[.+?^${}()|[\]\\]/g, "\\$&")
+    .replace(/\*/g, ".*");
+  return new RegExp(`^${escaped}$`, "i").test(origin);
+}
+
+function isAllowedCorsOrigin(origin, allowedOrigins) {
+  if (!origin) return true;
+  return allowedOrigins.some((pattern) => matchesWildcardOrigin(origin, pattern));
+}
+
 function withQuery(url, query = {}) {
   for (const [key, value] of Object.entries(query || {})) {
     if (value == null || value === "") continue;
@@ -111,6 +131,7 @@ async function fetchKyakyaVisibility({
   bearerToken,
   path,
   query,
+  headers = {},
 }) {
   if (!baseUrl) {
     const response = new Error("KYAKYA_MVP_API_BASE_URL is not configured");
@@ -135,6 +156,7 @@ async function fetchKyakyaVisibility({
       Accept: "application/json",
       Authorization: `Bearer ${bearerToken}`,
       "x-request-id": requestId,
+      ...headers,
     },
   });
 
@@ -170,7 +192,20 @@ function createApp({
 } = {}) {
   const app = express();
   app.locals.db = db;
-  app.use(cors({ origin: config.corsOrigin, credentials: true }));
+  const allowedCorsOrigins = [
+    ...parseCorsOrigins(config.corsOrigin),
+    "https://*.lovable.app",
+    "https://*.trycloudflare.com",
+  ];
+  app.use(cors({
+    origin(origin, callback) {
+      if (isAllowedCorsOrigin(origin, allowedCorsOrigins)) return callback(null, true);
+      return callback(new Error("Not allowed by CORS"));
+    },
+    credentials: true,
+    methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+    allowedHeaders: ["Authorization", "Content-Type", "x-request-id", "x-business-id"],
+  }));
   app.use((req, res, next) => {
     req.requestId = req.headers["x-request-id"] || randomUUID();
     res.setHeader("x-request-id", req.requestId);
@@ -1226,6 +1261,126 @@ function createApp({
       }
     }
   );
+
+  admin.get("/businesses/:businessId/product/dashboard-summary", requirePermission("businesses:view"), async (req, res) => {
+    try {
+      const businessId = idParam(req.params.businessId, "businessId");
+      const payload = await fetchKyakyaVisibility({
+        ...kyakyaVisibilityProxy,
+        requestId: req.requestId,
+        path: "/dashboard/summary",
+        headers: { "x-business-id": String(businessId) },
+      });
+      res.json(objectResponse(req, payload));
+    } catch (error) {
+      if (error.notConfigured) {
+        return res.status(502).json(notConfiguredResponse(req, error.message));
+      }
+      sendError(res, error, "failed to read product dashboard summary");
+    }
+  });
+
+  admin.get("/businesses/:businessId/product/activity", requirePermission("activity:view"), async (req, res) => {
+    try {
+      const businessId = idParam(req.params.businessId, "businessId");
+      const payload = await fetchKyakyaVisibility({
+        ...kyakyaVisibilityProxy,
+        requestId: req.requestId,
+        path: "/activity",
+        query: req.query,
+        headers: { "x-business-id": String(businessId) },
+      });
+      res.json(objectResponse(req, payload));
+    } catch (error) {
+      if (error.notConfigured) {
+        return res.status(502).json(notConfiguredResponse(req, error.message));
+      }
+      sendError(res, error, "failed to read product activity");
+    }
+  });
+
+  admin.get("/businesses/:businessId/product/reports/:statement", requirePermission("reports:view"), async (req, res) => {
+    try {
+      const businessId = idParam(req.params.businessId, "businessId");
+      const statementMap = {
+        "profit-loss": "/reports/profit-loss",
+        "balance-sheet": "/reports/balance-sheet",
+        "cash-flow": "/reports/cash-flow",
+        ratios: "/reports/ratios",
+      };
+      const statement = String(req.params.statement || "").trim().toLowerCase();
+      const path = statementMap[statement];
+      if (!path) throw httpError(400, "unsupported statement");
+      const payload = await fetchKyakyaVisibility({
+        ...kyakyaVisibilityProxy,
+        requestId: req.requestId,
+        path,
+        query: req.query,
+        headers: { "x-business-id": String(businessId) },
+      });
+      res.json(objectResponse(req, payload));
+    } catch (error) {
+      if (error.notConfigured) {
+        return res.status(502).json(notConfiguredResponse(req, error.message));
+      }
+      sendError(res, error, "failed to read product report");
+    }
+  });
+
+  admin.get("/businesses/:businessId/product/review-queue", requirePermission("accounting_reviews:view"), async (req, res) => {
+    try {
+      const businessId = idParam(req.params.businessId, "businessId");
+      const payload = await fetchKyakyaVisibility({
+        ...kyakyaVisibilityProxy,
+        requestId: req.requestId,
+        path: "/transactions/review",
+        headers: { "x-business-id": String(businessId) },
+      });
+      res.json(objectResponse(req, payload));
+    } catch (error) {
+      if (error.notConfigured) {
+        return res.status(502).json(notConfiguredResponse(req, error.message));
+      }
+      sendError(res, error, "failed to read product review queue");
+    }
+  });
+
+  admin.get("/businesses/:businessId/product/review-context/:reviewItemId", requirePermission("accounting_reviews:view"), async (req, res) => {
+    try {
+      const businessId = idParam(req.params.businessId, "businessId");
+      const payload = await fetchKyakyaVisibility({
+        ...kyakyaVisibilityProxy,
+        requestId: req.requestId,
+        path: `/review/${encodeURIComponent(req.params.reviewItemId)}/context`,
+        headers: { "x-business-id": String(businessId) },
+      });
+      res.json(objectResponse(req, payload));
+    } catch (error) {
+      if (error.notConfigured) {
+        return res.status(502).json(notConfiguredResponse(req, error.message));
+      }
+      sendError(res, error, "failed to read product review context");
+    }
+  });
+
+  admin.get("/businesses/:businessId/product/chat/today", requireAnyPermission("ai_reasoning:view", "ai_supervision:view"), async (req, res) => {
+    try {
+      const businessId = idParam(req.params.businessId, "businessId");
+      const payload = await fetchKyakyaVisibility({
+        ...kyakyaVisibilityProxy,
+        requestId: req.requestId,
+        path: "/chat/today",
+        headers: { "x-business-id": String(businessId) },
+      });
+      res.json(objectResponse(req, payload));
+    } catch (error) {
+      if (error.notConfigured) {
+        return res.status(502).json(notConfiguredResponse(req, error.message));
+      }
+      sendError(res, error, "failed to read product chat today");
+    }
+  });
+
   admin.get("/accounting-scenarios", requirePermission("ai_supervision:view"), accountingScenariosListHandler(db));
   admin.get("/accounting-scenarios/evaluation/latest", requirePermission("ai_supervision:view"), accountingScenarioLatestEvaluationHandler(db));
   admin.get("/accounting-scenarios/:scenarioKey", requirePermission("ai_supervision:view"), accountingScenarioDetailHandler(db));
